@@ -21,7 +21,7 @@ describe('the rename from People', () => {
     dirs.push(dataDir);
     // People, before the rename: its migrations up to app-0004, and its job's state.
     const people = await open(dataDir, CRM_MIGRATIONS.filter((migration) => migration.id !== 'app-0005'));
-    const run = (sql: string, params: unknown[] = []) => people.platform.driver.query({ sql, params, method: 'run' });
+    const run = (sql: string, params: string[] = []) => people.platform.driver.query({ sql, params, method: 'run' });
     await run("INSERT INTO job_state (job, checkpoint, first_seen_at, updated_at) VALUES ('update_people', ?, '2026-11-20T00:00:00Z', '2026-12-01T00:00:00Z')", [JSON.stringify({ mail: 'cursor-42' })]);
     await run("INSERT INTO job_runs (id, job, scheduled_for, status, attempt, started_at, finished_at) VALUES ('run-1', 'update_people', '2026-12-01T00:00:00Z', 'succeeded', 1, '2026-12-01T00:00:00Z', '2026-12-01T00:00:05Z')");
     people.close();
