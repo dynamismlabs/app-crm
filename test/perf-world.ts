@@ -1,14 +1,14 @@
 import { performance } from 'node:perf_hooks';
 import { randomUUID } from 'node:crypto';
-import type { Ctx } from '../src/people/domain/context.js';
-import { refreshPerson } from '../src/people/domain/people.js';
-import { refreshOrganization } from '../src/people/domain/organizations.js';
-import { sortKey } from '../src/people/domain/text.js';
-import { setSearchRow } from '../src/people/domain/search.js';
+import type { Ctx } from '../src/crm/domain/context.js';
+import { refreshPerson } from '../src/crm/domain/people.js';
+import { refreshOrganization } from '../src/crm/domain/organizations.js';
+import { sortKey } from '../src/crm/domain/text.js';
+import { setSearchRow } from '../src/crm/domain/search.js';
 import { call, chat, owner, setup, createScope, type Caller } from './helpers.js';
 
 /**
- * People's release volume: 10,000 people, 1,000 companies and 100,000
+ * CRM's release volume: 10,000 people, 1,000 companies and 100,000
  * interactions, written straight into a temporary database with the same
  * derived rows the app maintains. Two files use it:
  * - `performance.test.ts`, in `pnpm test` and so in the kit's safe-change
@@ -158,7 +158,7 @@ const LARGE = new Set(['persons', 'interactions', 'interaction_participants', 'i
 const NOT_ALIASES = new Set(['WHERE', 'ON', 'JOIN', 'LEFT', 'INNER', 'CROSS', 'OUTER', 'NATURAL', 'ORDER', 'GROUP', 'LIMIT', 'USING', 'HAVING', 'UNION', 'EXCEPT', 'INTERSECT', 'WINDOW', 'INDEXED', 'NOT', 'SET', 'AS']);
 export type Traced = { sql: string; params: unknown[] }[];
 
-/** The statements a piece of work runs on People's connection. */
+/** The statements a piece of work runs on CRM's connection. */
 export async function trace(world: World, work: () => Promise<unknown>): Promise<Traced> {
   world.ctx.db.trace = [];
   try { await work(); return world.ctx.db.trace as Traced; }

@@ -12,7 +12,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod/v3";
 import { AppError, type AppInvocation } from "./contract.js";
 
-/** The statements these helpers run, and the transaction they run them in (People's `Db`, on the core's `transaction()`). */
+/** The statements these helpers run, and the transaction they run them in (CRM's `Db`, on the core's `transaction()`). */
 export interface SqlDatabase {
   prepare(sql: string): {
     run(...params: SqlValue[]): { changes: number | bigint; lastInsertRowid: number | bigint };

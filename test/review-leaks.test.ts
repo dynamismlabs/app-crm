@@ -4,8 +4,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import type { Ctx } from '../src/people/domain/context.js';
-import { setSearchRow } from '../src/people/domain/search.js';
+import type { Ctx } from '../src/crm/domain/context.js';
+import { setSearchRow } from '../src/crm/domain/search.js';
 import { call, chat, expectCode, INSTANCE, job, owner, restart, setup, state, teardown, createScope, revokeScope } from './helpers.js';
 import { fakeHost, mail, OWNER } from './fakes.js';
 

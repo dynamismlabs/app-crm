@@ -1,7 +1,7 @@
 /**
- * What People's domain code expects from a caller, rebuilt on App Builder.
+ * What CRM's domain code expects from a caller, rebuilt on App Builder.
  *
- * In Ri, People ran inside Ri's app engine and every action received an
+ * In Ri, CRM ran inside Ri's app engine and every action received an
  * `AppInvocation` from Ri: who was calling (the owner's view, a chat, the
  * schedule), the accounts Ri had granted, and a way to call Ri's actions.
  * On App Builder the same facts come from the kit's request context
@@ -57,7 +57,7 @@ export interface InvocationAccess {
   accounts: AccountGrant[];
 }
 
-/** Calls People makes outside itself: the hub's tools by Ri's action names. */
+/** Calls CRM makes outside itself: the hub's tools by Ri's action names. */
 export type CapabilityTarget = { binding?: string; account?: string };
 
 export interface AppInvocation {

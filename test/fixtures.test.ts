@@ -1,16 +1,16 @@
 /**
- * People's sync on the kit's own fixture source: fixtures/connectors.json, which is what
+ * CRM's sync on the kit's own fixture source: fixtures/connectors.json, which is what
  * APP_CONNECTORS=fixtures serves (and what `change` checks with). Its pass-through tools answer by
  * their arguments: one Gmail message per id, a history page per start position, a page of the
  * backfill per page token, and Calendar's full scan and then each sync token. The job runs as the
- * kit runs it, on a fixed clock so the fixture dates stay inside People's windows.
+ * kit runs it, on a fixed clock so the fixture dates stay inside CRM's windows.
  */
 import fs from 'node:fs';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { fixtureSource, jobStatus, runJobNow, type ConnectorFixtures, type FixtureAnswer } from '@app-builder/core';
 import { application } from '../src/app.js';
-import type { Ctx } from '../src/people/domain/context.js';
-import { hubAccounts } from '../src/people/runtime.js';
+import type { Ctx } from '../src/crm/domain/context.js';
+import { hubAccounts } from '../src/crm/runtime.js';
 import { advance, setup, state, teardown } from './helpers.js';
 
 const ME = 'you@personal.example';
@@ -23,7 +23,7 @@ afterEach(() => { teardown(ctx); ctx = null; });
 /** One run of the job, as the kit's runner starts it, five minutes after the last. */
 async function runJob() {
   advance(5 * 60_000);
-  const started = await runJobNow(application, state.platform!, 'update_people');
+  const started = await runJobNow(application, state.platform!, 'update_crm');
   await started.done;
   return (await jobStatus(application, state.platform!)).jobs[0].lastRun;
 }
@@ -38,7 +38,7 @@ async function asOwner(name: string, input: Record<string, unknown>) {
 }
 const names = async () => (await asOwner('list_people', { limit: 50 })).items.map((item: { name: string }) => item.name).sort();
 
-describe("People's sync on fixtures/connectors.json", () => {
+describe("CRM's sync on fixtures/connectors.json", () => {
   it('reads the mailbox and the calendar end to end: backfill pages, history, metadata first, and sync tokens', async () => {
     state.platform!.connectors = fixtureSource(load());
     expect((await runJob())?.status).toBe('succeeded');

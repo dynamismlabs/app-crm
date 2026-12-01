@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import type { Ctx } from '../src/people/domain/context.js';
-import { EXTRACTION_VERSION } from '../src/people/domain/ai.js';
+import type { Ctx } from '../src/crm/domain/context.js';
+import { EXTRACTION_VERSION } from '../src/crm/domain/ai.js';
 import { call, job, owner, setup, teardown, chat, createScope } from './helpers.js';
 import { fakeHost, mail, OWNER, type FakeAccount } from './fakes.js';
 

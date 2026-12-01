@@ -2,9 +2,9 @@
 @import "@app-builder/core/screens.css";
 @source "../node_modules/@app-builder/core/dist/react.js";
 /* The kit's screens (sign-in, consent, Settings, dialogs, notices, the assistant card) and the palette (--app-*) come from
-   screens.css, in black and white like Ri. This file is People's own screens. */
+   screens.css, in black and white like Ri. This file is CRM's own screens. */
 @theme { --font-sans: var(--app-font); }
-/* The page around People's own screens takes their background, light or dark (Ri's kit tokens, src/people/view/kit/styles.ts). */
+/* The page around CRM's own screens takes their background, light or dark (Ri's kit tokens, src/crm/view/kit/styles.ts). */
 :root { --app-bg: var(--ri-bg, hsl(0 0% 100%)); }
 :root[data-theme="dark"] { --app-bg: var(--ri-bg, hsl(0 0% 5%)); }
 .eyebrow { text-transform: uppercase; color: var(--app-muted); letter-spacing: 2px; font-size: 10px; font-weight: 600; margin: 0 0 14px; }
@@ -18,12 +18,12 @@
 .view-row-body span { font-size: 12px; color: var(--view-muted); }
 .view-row select { border: 1px solid var(--view-line); border-radius: 6px; background: var(--view-field); color: var(--view-fg); font-size: 12px; padding: 5px 6px; }
 
-/* People's own screens draw with the styles carried over from Ri (src/people/view/kit/styles.ts and view/styles.ts). */
-.people-top { display: flex; justify-content: flex-end; gap: 16px; padding: 8px 16px 0; font-size: 12px; }
-.people-top a { color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
-.people-card .view-row-body strong { font-family: inherit; font-size: 14px; font-weight: 600; }
-.people-card dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; font-size: 12px; }
-.people-card dt { color: var(--view-muted); }
-.people-card dd { margin: 0; }
-.people-card h2 { font-family: inherit; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--view-muted); margin: 6px 0 0; }
-.people-card .view-pin { font-size: 12px; border: 1px solid var(--view-line); border-radius: 6px; background: var(--view-field); color: var(--view-fg); padding: 4px 8px; }
+/* CRM's own screens draw with the styles carried over from Ri (src/crm/view/kit/styles.ts and view/styles.ts). */
+.crm-top { display: flex; justify-content: flex-end; gap: 16px; padding: 8px 16px 0; font-size: 12px; }
+.crm-top a { color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+.crm-card .view-row-body strong { font-family: inherit; font-size: 14px; font-weight: 600; }
+.crm-card dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; font-size: 12px; }
+.crm-card dt { color: var(--view-muted); }
+.crm-card dd { margin: 0; }
+.crm-card h2 { font-family: inherit; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--view-muted); margin: 6px 0 0; }
+.crm-card .view-pin { font-size: 12px; border: 1px solid var(--view-line); border-radius: 6px; background: var(--view-field); color: var(--view-fg); padding: 4px 8px; }

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import type { Ctx } from '../src/people/domain/context.js';
+import type { Ctx } from '../src/crm/domain/context.js';
 import { call, hub, job, owner, setup, teardown, chat } from './helpers.js';
 import { fakeHost, mail, OWNER, OWNER_WORK, type FakeAccount } from './fakes.js';
 
@@ -93,7 +93,7 @@ describe('bounded Gmail and Calendar sync', () => {
   });
 
   // Ri names a provider's 404 or 410 not_found since dynamismlabs/ri#7. A hub from before it sends
-  // provider_error with the status in the message, which People still reads.
+  // provider_error with the status in the message, which CRM still reads.
   const HUBS = [['by its code', false], ['by its message, from a hub before ri#7', true]] as const;
 
   it.each(HUBS)('restarts a bounded rescan of the history window when the history cursor expires, %s', async (_, beforeRi7) => {

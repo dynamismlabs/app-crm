@@ -1,1 +1,1 @@
-export { PeopleScreen as default } from "../screens";
+export { CrmScreen as default } from "../screens";

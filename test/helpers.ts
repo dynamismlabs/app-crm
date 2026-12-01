@@ -6,13 +6,13 @@ import { createApp, fixtureSource, SetupRequired, SourceUnavailable, type Connec
 import { backupNode, createTestConnection, openNodePlatform, restoreNode } from '@app-builder/core/node';
 import { AppError, type AppPrincipal } from '../src/lib/contract.js';
 import { application } from '../src/app.js';
-import { definition } from '../src/people/actions.js';
-import { bindContext, ctx as peopleContext, HUB_TOOLS, openContext, useContext } from '../src/people/runtime.js';
-import type { Ctx } from '../src/people/domain/context.js';
+import { definition } from '../src/crm/actions.js';
+import { bindContext, ctx as crmContext, HUB_TOOLS, openContext, useContext } from '../src/crm/runtime.js';
+import type { Ctx } from '../src/crm/domain/context.js';
 
 /**
- * People's tests, on App Builder. Each test gets a disposable data directory
- * opened by the kit (its migrations and People's), and People's context on
+ * CRM's tests, on App Builder. Each test gets a disposable data directory
+ * opened by the kit (its migrations and CRM's), and CRM's context on
  * the kit's own connection. `call` runs an action the way the kit does for
  * the caller: the person's browser (owner), an assistant connection with the
  * sources chosen for it, or the job. Hub calls go to a fake hub that answers
@@ -20,7 +20,7 @@ import type { Ctx } from '../src/people/domain/context.js';
  */
 const created: string[] = [];
 /** A directory created with mkdtemp. Only these are ever removed. */
-export function tempDir(prefix = 'people-test-') {
+export function tempDir(prefix = 'crm-test-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   created.push(dir);
   return dir;
@@ -58,16 +58,16 @@ export async function restart(now: () => Date = () => new Date()): Promise<Ctx> 
  * rollback.
  */
 export async function restoreDatabaseCopy(now: () => Date = () => new Date()): Promise<Ctx> {
-  const target = tempDir('people-copy-');
+  const target = tempDir('crm-copy-');
   // VACUUM can't run inside a transaction, so this goes through the kit's own driver.
   await state.platform!.driver.query({ sql: `VACUUM INTO '${path.join(target, 'data.sqlite').replaceAll("'", "''")}'`, params: [], method: 'run' });
   state.close?.();
   return open(target, now);
 }
-/** The kit's installation backup, restored into a new empty data directory, and People opened there. */
+/** The kit's installation backup, restored into a new empty data directory, and CRM opened there. */
 export async function backupAndRestore(now: () => Date = () => new Date()): Promise<Ctx> {
-  const backup = path.join(tempDir('people-backup-'), 'backup');
-  const target = path.join(tempDir('people-restore-'), 'data');
+  const backup = path.join(tempDir('crm-backup-'), 'backup');
+  const target = path.join(tempDir('crm-restore-'), 'data');
   await backupNode(state.platform!, application.config.id, backup);
   await restoreNode(backup, target, application.config.id);
   state.close?.();
@@ -81,7 +81,7 @@ export function teardown(ctx: Ctx | null) {
   state.platform = null;
   state.close = null;
   hub.beforeRi7 = false;
-  delete process.env.PEOPLE_PREVIEW;
+  delete process.env.CRM_PREVIEW;
   cleanup();
 }
 
@@ -90,7 +90,7 @@ export interface Grant { account: string; binding: 'mail' | 'calendar' }
 export interface Caller {
   principal: AppPrincipal;
   audience: 'user' | 'agent' | 'schedule';
-  /** The accounts the hub lends People while this caller runs. */
+  /** The accounts the hub lends CRM while this caller runs. */
   accounts: Grant[];
   /** For a chat: the connection made for it (createScope). */
   scopeRef?: string | null;
@@ -102,7 +102,7 @@ export const owner = (accounts: string[] = [], capability?: Capability, _automat
   principal: { kind: 'owner-ui', id: 'owner' }, audience: 'user', capability,
   accounts: accounts.flatMap((account) => [{ account, binding: 'mail' as const }, { account, binding: 'calendar' as const }]),
 });
-/** The fictional preview (PEOPLE_PREVIEW=1). */
+/** The fictional preview (CRM_PREVIEW=1). */
 export const fixture = (audience: 'user' | 'agent' = 'user'): Caller => ({
   principal: { kind: 'fixture', id: INSTANCE, fixtureAudience: audience }, audience, accounts: [],
 });
@@ -110,7 +110,7 @@ export const chat = (id: string, scopeRef: string | null, capability?: Capabilit
   principal: { kind: 'chat', id }, audience: 'agent', capability, scopeRef, accounts: [],
 });
 export const job = (accounts: { account: string; binding?: 'mail' | 'calendar' }[], capability?: Capability): Caller => ({
-  principal: { kind: 'job', id: 'update_people' }, audience: 'schedule', capability,
+  principal: { kind: 'job', id: 'update_crm' }, audience: 'schedule', capability,
   accounts: accounts.map((item) => ({ account: item.account, binding: item.binding ?? 'mail' })),
 });
 
@@ -178,7 +178,7 @@ function riNotFound(tool: string, args: Record<string, unknown>, error: AppError
   return fixtureSource({ tools: { [tool]: { error: answer } } }).callTool(tool, args);
 }
 
-/** What the hub lends People for this call, as the job's last check found it. */
+/** What the hub lends CRM for this call, as the job's last check found it. */
 function lend(ctx: Ctx, accounts: Grant[]) {
   const of = (binding: 'mail' | 'calendar') => {
     const list = [...new Set(accounts.filter((grant) => grant.binding === binding).map((grant) => grant.account))];
@@ -201,7 +201,7 @@ function kitContext(caller: Caller): Context {
     return { ...base, connection, _choice: own?.clientId ?? null } as Context;
   }
   if (caller.principal.kind === 'job') {
-    return { ...base, job: { name: 'update_people', runId: `update_people@${new Date().toISOString()}`, scheduledFor: new Date().toISOString(), attempt: 1, checkpoint: undefined, saveCheckpoint: async () => {} } };
+    return { ...base, job: { name: 'update_crm', runId: `update_crm@${new Date().toISOString()}`, scheduledFor: new Date().toISOString(), attempt: 1, checkpoint: undefined, saveCheckpoint: async () => {} } };
   }
   return base;
 }
@@ -235,31 +235,31 @@ async function withChoice(kit: Context): Promise<Context> {
 /**
  * Invoke an action as the kit does for this caller: check who may call it,
  * refuse writes on a read-only connection, parse the input, run it through
- * People's adapter and parse the output.
+ * CRM's adapter and parse the output.
  */
 export async function call<T = any>(name: string, input: unknown, caller: Caller, invocationId: string = randomUUID()): Promise<T> {
   const action = kitActions.get(name);
-  const people = definition.actions.find((item) => item.name === name);
-  if (!action || !people) throw new Error(`Unknown action ${name}`);
+  const own = definition.actions.find((item) => item.name === name);
+  if (!action || !own) throw new Error(`Unknown action ${name}`);
   // Who may call it is the kit's: the browser (user), any connection (agent), the job (schedule).
-  // View-only actions are agent actions the host keeps from the model; People's own owner check then applies.
-  const allowed = caller.audience === 'schedule' ? people.audience.includes('schedule') : action.audience.includes(caller.audience);
+  // View-only actions are agent actions the host keeps from the model; CRM's own owner check then applies.
+  const allowed = caller.audience === 'schedule' ? own.audience.includes('schedule') : action.audience.includes(caller.audience);
   if (!allowed) throw new AppError('forbidden', 'This action is unavailable to this caller');
-  lend(peopleContext(), caller.accounts);
+  lend(crmContext(), caller.accounts);
   state.platform!.connectors = hubSource(caller.capability ?? noCapability, caller.accounts);
   const kit = await withChoice(kitContext(caller));
   if (action.effect !== 'read' && kit.connection && !kit.connection.write) throw new AppError('forbidden', `${kit.connection.name} can read but not make changes`);
-  if (caller.principal.kind === 'fixture') process.env.PEOPLE_PREVIEW = '1'; else delete process.env.PEOPLE_PREVIEW;
+  if (caller.principal.kind === 'fixture') process.env.CRM_PREVIEW = '1'; else delete process.env.CRM_PREVIEW;
   calls.push({ name, input, principal: `${caller.principal.kind}:${caller.principal.id}` });
   try {
     const result = await action.execute(kit, { ...(input as object), ...(invocationId ? { requestId: invocationId } : {}) });
     return JSON.parse(JSON.stringify(result)) as T;
   } catch (error) {
-    // The adapter hands People's errors to the kit; tests read People's own code.
+    // The adapter hands CRM's errors to the kit; tests read CRM's own code.
     const cause = (error as { cause?: unknown }).cause;
     throw cause instanceof AppError ? cause : error;
   } finally {
-    delete process.env.PEOPLE_PREVIEW;
+    delete process.env.CRM_PREVIEW;
   }
 }
 

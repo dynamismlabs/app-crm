@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import type { Ctx } from '../src/people/domain/context.js';
+import type { Ctx } from '../src/crm/domain/context.js';
 import { backupAndRestore, restoreDatabaseCopy, call, chat, job, owner, setup, teardown, tempDir, INSTANCE, expectCode, state, createScope } from './helpers.js';
 import { fakeHost, mail, OWNER, OWNER_WORK, type FakeAccount } from './fakes.js';
 
@@ -14,7 +14,7 @@ const day = (offset: number) => new Date(Date.now() + offset * 864e5).toISOStrin
 async function steps(caller: Parameters<typeof call>[2], max = 40) { for (let index = 0; index < max; index++) if (!(await call('run_background_step', {}, caller)).ran) break; }
 const empty = { commitments: [], resolutions: [], facts: [], stages: [] };
 
-describe('People release requirements', () => {
+describe('CRM release requirements', () => {
   it('A person with twenty contacts gets preparation and follow-ups without configuring companies, lists or stages. Enabling and hiding Companies/Pipelines preserves IDs, notes, filters, grants and task links.', async () => {
     const host = fakeHost({ personal: { email: OWNER, mail: Array.from({ length: 20 }, (_, index) => mail(`f${index}`, { from: OWNER, to: [`Friend ${index} <friend${index}@fastmail.com>`], subject: `Catch-up ${index}`, body: `Lovely to see you. I will send the photos from Saturday.`, sent: true, date: recent(index + 1) })) } });
     const me = owner(['personal'], host.capability);
@@ -242,7 +242,7 @@ describe('People release requirements', () => {
     const fact = (await call('get_person', { id: maya.id }, me)).facts[0];
     await call('review_fact', { id: fact.id, expectedRevision: fact.revision, decision: 'reject' }, me);
     // Restore a copy of the database, as the kit's change command does on a rollback.
-    // (The kit's portable backup can't restore People yet: see the last test and docs/parity.md.)
+    // (The kit's portable backup can't restore CRM yet: see the last test and docs/parity.md.)
     ctx = await restoreDatabaseCopy();
     await call('delete_source_data', { source: 'account:p', confirm: true }, me);
     await steps(scheduled);
@@ -382,10 +382,10 @@ describe('People release requirements', () => {
     expect([...host.tasks.values()][0].deleted).toBeUndefined();
   });
 
-  // The kit's portable backup restores People's full-text index with its rowids (core 0.2.2 at
-  // kit ff47742; before that the restore failed, docs/parity.md K2). People's index rows are
+  // The kit's portable backup restores CRM's full-text index with its rowids (core 0.2.2 at
+  // kit ff47742; before that the restore failed, docs/parity.md K2). CRM's index rows are
   // keyed by search_rows ids, so an update after the restore must replace the old text.
-  it('restores People from the kit\'s installation backup, search included', async () => {
+  it('restores CRM from the kit\'s installation backup, search included', async () => {
     const me = owner();
     const maya = await call('save_person', { name: 'Maya Chen', identifiers: [{ kind: 'email', value: 'maya@northstar.example' }] }, me);
     await call('save_organization', { name: 'Northstar Labs', website: 'northstar.example' }, me);

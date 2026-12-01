@@ -6,7 +6,7 @@ import { teardown } from './helpers.js';
 import { COMPANIES, INTERACTIONS, PEOPLE, measure, openWorld, timedCalls, type TimedCall, type World } from './perf-world.js';
 
 /**
- * People's latency budget: at release volume, every list, search and detail
+ * CRM's latency budget: at release volume, every list, search and detail
  * call in perf-world.ts stays under 300 ms at p95, excluding startup, provider
  * calls and AI. `pnpm test:perf`, not `pnpm test`: wall-clock time depends on
  * what else the machine is doing, and `pnpm test` is the gate every change and

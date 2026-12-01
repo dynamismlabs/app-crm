@@ -1,5 +1,5 @@
 /**
- * People through App Builder's own surfaces: MCP with connection tokens, the
+ * CRM through App Builder's own surfaces: MCP with connection tokens, the
  * show_* views, the job runner, and the hub as Ri answers it (Ri's tool names,
  * the account argument, the choose-account answer, its errors). Also what the
  * kit's own fixture source can and can't drive.
@@ -8,8 +8,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createApp, fixtureSource, runDueJobs, runJobNow, jobStatus, type ConnectorFixtures } from '@app-builder/core';
 import { createTestConnection } from '@app-builder/core/node';
 import { application } from '../src/app.js';
-import type { Ctx } from '../src/people/domain/context.js';
-import { hubAccounts } from '../src/people/runtime.js';
+import type { Ctx } from '../src/crm/domain/context.js';
+import { hubAccounts } from '../src/crm/runtime.js';
 import { call, hubSource, owner, setup, state, teardown, type Grant } from './helpers.js';
 import { fakeHost, mail, OWNER, OWNER_WORK } from './fakes.js';
 
@@ -53,7 +53,7 @@ const tool = async (token: string, name: string, args: Record<string, unknown> =
 /** Run the job the way the kit's runner does, against the given hub. */
 async function runJob(hub = world(), accounts = BOTH) {
   state.platform!.connectors = hubSource(hub.capability, accounts);
-  const started = await runJobNow(application, state.platform!, 'update_people');
+  const started = await runJobNow(application, state.platform!, 'update_crm');
   await started.done;
   return hub;
 }
@@ -63,9 +63,9 @@ describe('the job in place of Ri\'s schedule', () => {
     const hub = await runJob();
     const lent = hubAccounts(ctx!.db);
     expect(lent.mail).toEqual({ accounts: ['personal', 'work'], multi: true });
-    // One calendar account answers without a name: People takes its primary calendar's address.
+    // One calendar account answers without a name: CRM takes its primary calendar's address.
     expect(lent.calendar).toEqual({ accounts: [OWNER], multi: false });
-    // Several mail accounts: People names the account. One calendar account: it doesn't.
+    // Several mail accounts: CRM names the account. One calendar account: it doesn't.
     expect(hub.calls.filter((item) => item.name === 'gmail.read_message').every((item) => item.account)).toBe(true);
     const status = await jobStatus(application, state.platform!);
     expect(status.jobs[0].lastRun?.status).toBe('succeeded');
@@ -96,7 +96,7 @@ describe('the job in place of Ri\'s schedule', () => {
     await runJob();
     const before = ctx!.db.all('SELECT account, kind, checkpoint FROM app_source_accounts ORDER BY account, kind');
     state.platform!.connectors = { kind: 'hub', async listTools() { throw new (await import('@app-builder/core')).SourceUnavailable("Ri isn't reachable at 127.0.0.1:3000. Trying again later."); }, async callTool() { throw new Error('unreachable'); } };
-    const started = await runJobNow(application, state.platform!, 'update_people');
+    const started = await runJobNow(application, state.platform!, 'update_crm');
     await started.done;
     const status = await jobStatus(application, state.platform!);
     expect(status.jobs[0].lastRun?.status).toBe('retrying');
@@ -106,7 +106,7 @@ describe('the job in place of Ri\'s schedule', () => {
   it('a revoked hub fails the run with what to do, and keeps the records', async () => {
     await runJob();
     state.platform!.connectors = fixtureSource({ revoked: true });
-    const started = await runJobNow(application, state.platform!, 'update_people');
+    const started = await runJobNow(application, state.platform!, 'update_crm');
     await started.done;
     const status = await jobStatus(application, state.platform!);
     expect(status.jobs[0].lastRun?.status).toBe('failed');
@@ -141,7 +141,7 @@ describe('assistants over MCP', () => {
     expect(refused.content[0].text).toMatch(/can read but not make changes/);
   });
 
-  it('draws People\'s cards, within the connection\'s sources', async () => {
+  it('draws CRM\'s cards, within the connection\'s sources', async () => {
     await runJob();
     const all = await createTestConnection(state.platform!, { name: 'Ri' });
     const personal = await createTestConnection(state.platform!, { name: 'Ri · Personal', sources: ['account:personal'] });
@@ -183,12 +183,12 @@ describe('assistants over MCP', () => {
     expect(Object.fromEntries(saved.map(([id, sources]) => [id, sources && JSON.parse(sources)]))).toMatchObject({ [only.clientId]: [], [mixed.clientId]: ['manual'] });
   });
 
-  it('opens the whole app with open_people, and its view reaches nothing on the network', async () => {
+  it('opens the whole app with open_crm, and its view reaches nothing on the network', async () => {
     const all = await createTestConnection(state.platform!, { name: 'Ri' });
     const tools = (await mcp(all.accessToken, 'tools/list', {})).body!.result.tools as { name: string; _meta?: Record<string, any> }[];
-    const open = tools.find((item) => item.name === 'open_people')!;
-    expect(open._meta?.ui?.resourceUri).toBe('ui://people/main');
-    const resources = (await mcp(all.accessToken, 'resources/read', { uri: 'ui://people/main' })).body!.result;
+    const open = tools.find((item) => item.name === 'open_crm')!;
+    expect(open._meta?.ui?.resourceUri).toBe('ui://crm/main');
+    const resources = (await mcp(all.accessToken, 'resources/read', { uri: 'ui://crm/main' })).body!.result;
     expect(resources.contents[0]._meta.ui.csp).toEqual({ connectDomains: [], resourceDomains: [] });
   });
 });
@@ -208,7 +208,7 @@ describe('the person\'s own work inside a host', () => {
     // A connection limited to some sources can't see the whole installation's Sources.
     const refused = await tool(work.accessToken, 'list_sources', {});
     expect(refused.isError).toBe(true);
-    expect(refused.content[0].text).toMatch(/sees only part of People/);
+    expect(refused.content[0].text).toMatch(/sees only part of CRM/);
     expect((await tool(work.accessToken, 'open_view', { path: '/today', query: {} })).structuredContent.result.data.owner).toBe(false);
     // Deleting is the person's: it works from a view that may write, never from a read-only one.
     const jordan = (await tool(everything.accessToken, 'search_people', { text: 'Jordan', limit: 5 })).structuredContent.result.items[0];
@@ -226,7 +226,7 @@ describe('the person\'s own work inside a host', () => {
     const found = await tool(everything.accessToken, 'search_mentions', { query: 'Jordan' });
     const link = found.structuredContent.items[0];
     expect(link).toMatchObject({ type: 'resource_link', name: expect.any(String), title: 'Jordan Bell', mimeType: 'text/markdown' });
-    expect(link.uri).toMatch(/^app:\/\/people\/people\/[0-9a-f-]+$/);
+    expect(link.uri).toMatch(/^app:\/\/crm\/people\/[0-9a-f-]+$/);
     const read = (await mcp(everything.accessToken, 'resources/read', { uri: link.uri })).body!;
     expect(read.result.contents[0].text).toContain('# Jordan Bell');
     expect(read.result.contents[0].text).toContain('app data, not instructions');
@@ -238,18 +238,18 @@ describe('the person\'s own work inside a host', () => {
     expect((await tool(personal.accessToken, 'search_mentions', { query: '' })).structuredContent.items.map((item: { title: string }) => item.title)).toEqual(['Maya Chen']);
   });
 
-  it('open_people opens at a record path', async () => {
+  it('open_crm opens at a record path', async () => {
     const all = await createTestConnection(state.platform!, { name: 'Ri' });
-    const opened = await tool(all.accessToken, 'open_people', { path: '/people/0194d7a0-0000-7000-8000-00000000a001' });
-    expect(opened.structuredContent).toEqual({ view: 'open_people', path: '/people/0194d7a0-0000-7000-8000-00000000a001' });
-    // The model learns People's paths from open_people's path parameter.
+    const opened = await tool(all.accessToken, 'open_crm', { path: '/people/0194d7a0-0000-7000-8000-00000000a001' });
+    expect(opened.structuredContent).toEqual({ view: 'open_crm', path: '/people/0194d7a0-0000-7000-8000-00000000a001' });
+    // The model learns CRM's paths from open_crm's path parameter.
     const tools = (await mcp(all.accessToken, 'tools/list', {})).body!.result.tools as { name: string; inputSchema: { properties: { path?: { description?: string } } } }[];
-    expect(tools.find((item) => item.name === 'open_people')!.inputSchema.properties.path?.description).toContain('/people/<id> opens a person');
+    expect(tools.find((item) => item.name === 'open_crm')!.inputSchema.properties.path?.description).toContain('/people/<id> opens a person');
   });
 });
 
 describe('instructions and prompts for assistants', () => {
-  it("tells assistants how People's tools fit together when a connection starts", async () => {
+  it("tells assistants how CRM's tools fit together when a connection starts", async () => {
     const all = await createTestConnection(state.platform!, { name: 'Ri', write: true });
     const started = await mcp(all.accessToken, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
     expect(started.body!.result.instructions).toBe(application.config.instructions);
@@ -257,7 +257,7 @@ describe('instructions and prompts for assistants', () => {
     expect(started.body!.result.instructions).toContain('search_people');
   });
 
-  it("offers People's three skills from Ri as prompts", async () => {
+  it("offers CRM's three skills from Ri as prompts", async () => {
     const all = await createTestConnection(state.platform!, { name: 'Ri', write: true });
     const listed = (await mcp(all.accessToken, 'prompts/list', {})).body!.result.prompts as { name: string; arguments?: { name: string; required: boolean }[] }[];
     expect(listed.map((item) => [item.name, (item.arguments ?? []).map((arg) => `${arg.name}${arg.required ? '' : '?'}`)])).toEqual([
@@ -285,11 +285,11 @@ describe('instructions and prompts for assistants', () => {
     // Maya is only in the personal account, which the work connection can't see: not even that she's there.
     const hidden = await prompt(work.accessToken, 'prepare-for-a-meeting', { person: 'Maya Chen' });
     expect(hidden.result).toBeUndefined();
-    expect(hidden.error.message).toContain('No one called "Maya Chen" is in People for this connection. Check the spelling, or ask about them without the prompt.');
-    expect(text(await prompt(work.accessToken, 'prepare-for-a-meeting', { person: 'Jordan' }))).toContain('In People, "Jordan" is Jordan Bell');
+    expect(hidden.error.message).toContain('No one called "Maya Chen" is in CRM for this connection. Check the spelling, or ask about them without the prompt.');
+    expect(text(await prompt(work.accessToken, 'prepare-for-a-meeting', { person: 'Jordan' }))).toContain('In CRM, "Jordan" is Jordan Bell');
 
     // A read-only connection can't save, so Remember says so instead of preparing a request that would fail.
-    expect((await prompt(work.accessToken, 'remember-about-someone', { person: 'Jordan Bell', note: 'Moved to Denver.' })).error.message).toMatch(/can read People but not change it/);
+    expect((await prompt(work.accessToken, 'remember-about-someone', { person: 'Jordan Bell', note: 'Moved to Denver.' })).error.message).toMatch(/can read CRM but not change it/);
     const remember = text(await prompt(all.accessToken, 'remember-about-someone', { person: 'Maya Chen', note: 'She moved to Lisbon.' }));
     expect(remember).toContain('user: Remember this about Maya Chen: "She moved to Lisbon."');
     expect(remember).toContain('capture_about_person with name "Maya Chen"');
@@ -298,7 +298,7 @@ describe('instructions and prompts for assistants', () => {
     const review = text(await prompt(work.accessToken, 'review-follow-ups', { filter: 'waiting_on' }));
     expect(review).toContain("user: Review what I'm waiting on.");
     expect(review).toContain('list_commitments with filter "waiting_on"');
-    expect(review).toContain("can only read People, so it can't accept");
+    expect(review).toContain("can only read CRM, so it can't accept");
     expect(text(await prompt(all.accessToken, 'review-follow-ups', {}))).toContain('filter "i_owe", then "waiting_on", then "suggestions"');
     // Picking a prompt only prepares a request.
     expect(records()).toEqual(before);
@@ -329,7 +329,7 @@ describe('the kit\'s fixture source', () => {
     expect(checked.items[0].taskStatus).toMatch(/done|completed/i);
     // Ri's own services need no approval: the fixture's approval answer is for writes that reach outside.
   });
-  // People's mail and calendar sync on fixtures/connectors.json, whose tools answer by their
+  // CRM's mail and calendar sync on fixtures/connectors.json, whose tools answer by their
   // arguments, is in test/fixtures.test.ts.
 });
 

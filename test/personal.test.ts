@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import type { Ctx } from '../src/people/domain/context.js';
-import { parseBirthday, parseVcards, rowsFromTable, parseCsv } from '../src/people/domain/imports/parse.js';
-import { daysUntil } from '../src/people/domain/personal.js';
+import type { Ctx } from '../src/crm/domain/context.js';
+import { parseBirthday, parseVcards, rowsFromTable, parseCsv } from '../src/crm/domain/imports/parse.js';
+import { daysUntil } from '../src/crm/domain/personal.js';
 import { call, chat, expectCode, job, owner, setup, teardown, createScope } from './helpers.js';
 import { fakeHost, mail, OWNER } from './fakes.js';
 

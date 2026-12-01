@@ -3,7 +3,7 @@ import { call, owner, teardown } from './helpers.js';
 import { COMPANIES, INTERACTIONS, PEOPLE, fullScans, largeTableReads, openWorld, timedCalls, trace, withoutIndexes, type TimedCall, type Traced, type World } from './perf-world.js';
 
 /**
- * At People's release volume, the calls the latency budget covers read the
+ * At CRM's release volume, the calls the latency budget covers read the
  * large tables through indexes. This is `pnpm test`, and so the kit's
  * safe-change gate before a change or an install switches, and it doesn't
  * depend on how busy the machine is. The wall-clock budget itself, p95 under
@@ -41,7 +41,7 @@ describe('At release volume, the calls the latency budget covers use indexes, an
   it('no timed call, for the person or a narrower chat, reads a whole large table', () => {
     const scans: Record<string, string[]> = {};
     for (const [label, statements] of traced) {
-      expect(statements.length, `${label} ran nothing on People's connection`).toBeGreaterThan(0);
+      expect(statements.length, `${label} ran nothing on CRM's connection`).toBeGreaterThan(0);
       const found = fullScans(world, statements);
       if (found.length) scans[label] = found;
     }

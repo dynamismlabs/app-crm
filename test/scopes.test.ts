@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import type { Ctx } from '../src/people/domain/context.js';
+import type { Ctx } from '../src/crm/domain/context.js';
 import { call, chat, expectCode, job, owner, setup, teardown, createScope, revokeScope } from './helpers.js';
 import { fakeHost, mail, OWNER, OWNER_WORK } from './fakes.js';
 

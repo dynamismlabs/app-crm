@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { actionContract } from '@app-builder/core';
 import { application } from '../src/app.js';
-import { definition } from '../src/people/actions.js';
+import { definition } from '../src/crm/actions.js';
 
 describe('contract', () => {
-  it('turns every People action into an App Builder action, and every example still parses', () => {
+  it('turns every CRM action into an App Builder action, and every example still parses', () => {
     const kit = new Map(application.actions.map((action) => [action.name, action]));
     for (const action of definition.actions) {
       expect(kit.has(action.name), action.name).toBe(true);
@@ -17,7 +17,7 @@ describe('contract', () => {
     expect(application.actions.length).toBeLessThanOrEqual(100);
   });
 
-  it('names every action the People spec lists, plus the common actions', () => {
+  it('names every action the CRM spec lists, plus the common actions', () => {
     const names = new Set(definition.actions.map((action) => action.name));
     const required = [
       'list_people', 'get_person', 'search_people', 'save_person', 'list_organizations', 'get_organization', 'save_organization', 'save_affiliation', 'list_interactions', 'link_interaction', 'preview_company_attribution', 'apply_company_attribution',
@@ -44,20 +44,20 @@ describe('contract', () => {
       expect(kit.get(name)!.visibility, name).toEqual(['app']);
     }
     for (const action of application.actions) if (!viewOnly.includes(action.name)) expect(action.visibility, action.name).toBeUndefined();
-    for (const name of ['run_background_step', 'sync_step', 'enrich_step', 'update_people']) expect(kit.get(name)!.audience, name).toEqual([]);
+    for (const name of ['run_background_step', 'sync_step', 'enrich_step', 'update_crm']) expect(kit.get(name)!.audience, name).toEqual([]);
     for (const action of definition.actions) {
       if (action.effect === 'read') expect(action.retry, action.name).toBe('read_safe');
       expect(action.examples.length, action.name).toBeGreaterThan(0);
     }
   });
 
-  it('offers assistants exactly the agent actions, the show_* views, open_people and the @ menu search, each with an output schema', () => {
+  it('offers assistants exactly the agent actions, the show_* views, open_crm and the @ menu search, each with an output schema', () => {
     const contract = actionContract({ ...application, viewHTML: '<!doctype html>' });
     const tools = contract.mcp.tools as { name: string; title?: string; outputSchema?: unknown }[];
     const names = tools.map((tool) => tool.name).sort();
     const expected = [
       ...application.actions.filter((action) => action.audience.includes('agent')).map((action) => action.name),
-      ...(application.views ?? []).map((view) => view.name), 'open_people', 'search_mentions',
+      ...(application.views ?? []).map((view) => view.name), 'open_crm', 'search_mentions',
       // Settings inside the view: the core's own view-only tools.
       'read_settings', 'change_settings',
     ].sort();
@@ -72,11 +72,11 @@ describe('contract', () => {
       expect(tool.name, tool.name).not.toMatch(/__|\.\.|\._|_\./);
       expect((tool.title ?? '').length, tool.name).toBeLessThanOrEqual(60);
     }
-    expect(contract.jobs).toEqual([{ name: 'update_people', title: 'Update from your accounts', schedule: 'every 5 minutes', action: 'update_people' }]);
+    expect(contract.jobs).toEqual([{ name: 'update_crm', title: 'Update from your accounts', schedule: 'every 5 minutes', action: 'update_crm' }]);
     expect(contract.connectors?.capabilities).toEqual(['mail.read', 'calendar.read']);
   });
 
-  it('every read is synchronous, so each runs as one transaction of the core\'s (src/people/kit.ts)', () => {
+  it('every read is synchronous, so each runs as one transaction of the core\'s (src/crm/kit.ts)', () => {
     const reads = definition.actions.filter((action) => action.effect === 'read');
     expect(reads.length).toBeGreaterThan(20);
     expect(reads.filter((action) => action.handler.constructor.name === 'AsyncFunction').map((action) => action.name)).toEqual([]);
@@ -89,7 +89,7 @@ describe('contract', () => {
     expect(declaring).toEqual([]);
   });
 
-  it("lists People's three skills from Ri as prompts, with text arguments only", () => {
+  it("lists CRM's three skills from Ri as prompts, with text arguments only", () => {
     const contract = actionContract({ ...application, viewHTML: '<!doctype html>' });
     const prompts = contract.mcp.prompts as { name: string; title: string; arguments?: { name: string; required: boolean; description?: string }[] }[];
     // The originals are in legacy/skills, one folder per skill.

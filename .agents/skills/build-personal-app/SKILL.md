@@ -45,7 +45,7 @@ definePrompt({
 })
 ```
 
-`messages` runs as the connection, whose `ctx.connection` may limit it to some sources, and the core doesn't filter what a prompt reads. So read through the same functions your read actions use, with their source checks (`collectionSources`, `sourceFilter`, `requireSource`), never a query of your own over every row. Most prompts need no data at all: they name the tools, and the assistant reads through them. Change nothing in `messages`: picking a prompt only prepares a request. Throw an `Error` with a message for the person, such as "No one called Sam is in People", when it can't be prepared. An enum's choices are added to its hint. The core refuses a prompt with a bad name, a duplicate or a non-text argument when the app is defined. An add-only connection gets no prompts, and `dist/contract.json` lists them under `mcp.prompts`.
+`messages` runs as the connection, whose `ctx.connection` may limit it to some sources, and the core doesn't filter what a prompt reads. So read through the same functions your read actions use, with their source checks (`collectionSources`, `sourceFilter`, `requireSource`), never a query of your own over every row. Most prompts need no data at all: they name the tools, and the assistant reads through them. Change nothing in `messages`: picking a prompt only prepares a request. Throw an `Error` with a message for the person, such as "No one called Sam is in CRM", when it can't be prepared. An enum's choices are added to its hint. The core refuses a prompt with a bad name, a duplicate or a non-text argument when the app is defined. An add-only connection gets no prompts, and `dist/contract.json` lists them under `mcp.prompts`.
 
 ## 4. What each connection may see
 

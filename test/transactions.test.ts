@@ -1,19 +1,19 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
-import type { Ctx } from '../src/people/domain/context.js';
+import type { Ctx } from '../src/crm/domain/context.js';
 import { call, expectCode, job, owner, setup, teardown } from './helpers.js';
 import { fakeHost, mail, OWNER, type FakeAccount } from './fakes.js';
 
 /**
- * People's multi-step writes each run as one transaction of the core's
+ * CRM's multi-step writes each run as one transaction of the core's
  * (`transaction(ctx, work)` on the kit's own connection, through
- * src/people/domain/context.ts). A statement that fails part-way through
+ * src/crm/domain/context.ts). A statement that fails part-way through
  * rolls back everything the step had already written.
  *
  * Each test makes one statement late in the step fail, with a temporary
  * trigger on the connection. The trigger fires only once the step's earlier
  * writes are visible inside the transaction, so it proves they were made, and
- * the test then finds none of them: People's tables are exactly as before.
+ * the test then finds none of them: CRM's tables are exactly as before.
  * With the trigger gone, the same step succeeds.
  */
 let ctx: Ctx | null = null;
@@ -22,16 +22,16 @@ afterEach(() => { teardown(ctx); ctx = null; });
 const me = owner();
 
 /**
- * People's own tables (src/people/domain/migrations.ts), minus `except` and app_settings, where
+ * CRM's own tables (src/crm/domain/migrations.ts), minus `except` and app_settings, where
  * the test harness records the accounts the hub lends before each call.
  */
-function peopleTables(except: string[] = []) {
+function crmTables(except: string[] = []) {
   const present = new Set(ctx!.db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'").map((row) => row.name));
-  const tables = [...PEOPLE_TABLES].filter((name) => present.has(name) && name !== 'app_settings' && !except.includes(name)).sort();
+  const tables = [...CRM_TABLES].filter((name) => present.has(name) && name !== 'app_settings' && !except.includes(name)).sort();
   expect(tables.length).toBeGreaterThan(40);
   return tables;
 }
-const PEOPLE_TABLES = new Set(['app_revisions', 'collections', 'persons', 'person_sources', 'organizations', 'organization_sources', 'organization_domains', 'identity_keys', 'identity_observations', 'affiliations', 'evidence', 'interactions', 'interaction_participants', 'interaction_links', 'attribution_rules', 'previews', 'imports', 'import_rows', 'notes', 'facts', 'decisions', 'commitments', 'commitment_history', 'task_links', 'lists', 'list_members', 'saved_views', 'pipelines', 'pipeline_stages', 'opportunities', 'opportunity_people', 'stage_changes', 'identity_reviews', 'merges', 'id_mappings', 'exclusions', 'briefings', 'work_items', 'search_rows', 'search_fts', 'person_relations', 'profiles', 'app_settings', 'app_jobs', 'app_source_accounts', 'app_mail_messages', 'app_invocations', 'evidence_blobs']);
+const CRM_TABLES = new Set(['app_revisions', 'collections', 'persons', 'person_sources', 'organizations', 'organization_sources', 'organization_domains', 'identity_keys', 'identity_observations', 'affiliations', 'evidence', 'interactions', 'interaction_participants', 'interaction_links', 'attribution_rules', 'previews', 'imports', 'import_rows', 'notes', 'facts', 'decisions', 'commitments', 'commitment_history', 'task_links', 'lists', 'list_members', 'saved_views', 'pipelines', 'pipeline_stages', 'opportunities', 'opportunity_people', 'stage_changes', 'identity_reviews', 'merges', 'id_mappings', 'exclusions', 'briefings', 'work_items', 'search_rows', 'search_fts', 'person_relations', 'profiles', 'app_settings', 'app_jobs', 'app_source_accounts', 'app_mail_messages', 'app_invocations', 'evidence_blobs']);
 /** A digest of every row in these tables. */
 function contents(tables: string[]) {
   const hash = createHash('sha256');
@@ -68,7 +68,7 @@ describe('A thrown error rolls back the whole of a multi-step write', () => {
     // Only the mail is lent, so each step is a mail step.
     const step = () => call('continue_import', { source: 'account:personal' }, { ...owner([], host.capability), accounts: [{ account: 'personal', binding: 'mail' as const }] });
     // The page's own bookkeeping (the job, the account's error and the revision counters) is written after the rollback, by the step's failure handling.
-    const tables = peopleTables(['app_jobs', 'app_source_accounts', 'app_revisions']);
+    const tables = crmTables(['app_jobs', 'app_source_accounts', 'app_revisions']);
     // Saving the checkpoint fails, but only once a page's conversations are in: the steps that find
     // the mailbox's position and list its messages save theirs, and the first that reads messages fails.
     const restore = failWhen('app_source_accounts', 'UPDATE OF checkpoint', "(SELECT COUNT(*) FROM interactions WHERE source_key = 'account:personal') > 0");
@@ -99,7 +99,7 @@ describe('A thrown error rolls back the whole of a multi-step write', () => {
     await call('save_commitment', { direction: 'i_owe', personId: b.id, action: 'Send the portfolio checklist' }, me);
     const revision = async (id: string) => (await call('get_person', { id }, me)).person.revision as number;
     const input = { survivorId: a.id, mergedId: b.id, survivorRevision: await revision(a.id), mergedRevision: await revision(b.id) };
-    const tables = peopleTables();
+    const tables = crmTables();
     const before = contents(tables);
 
     // The mapping from the old ID goes in after the note moved, the merged person was marked and the merge was logged.
@@ -128,7 +128,7 @@ describe('A thrown error rolls back the whole of a multi-step write', () => {
     const { mergeId } = await call('merge_people', { survivorId: a.id, mergedId: b.id, survivorRevision: await revision(a.id), mergedRevision: await revision(b.id) }, me);
     const preview = await call('undo_merge', { mergeId, preview: true }, me);
     const input = { mergeId, expectedRevision: preview.revision, digest: preview.digest, attributions: [] };
-    const tables = peopleTables();
+    const tables = crmTables();
     const before = contents(tables);
 
     // The old ID's mapping is retired after the note moved back, the merged person was restored and the merge marked undone.
@@ -154,7 +154,7 @@ describe('A thrown error rolls back the whole of a multi-step write', () => {
     expect(await names()).toEqual(['Jordan Bell', 'Maya Chen']);
     const conversations = count("SELECT COUNT(*) AS count FROM interactions WHERE source_key = 'account:personal'");
     expect(conversations).toBeGreaterThan(0);
-    const tables = peopleTables();
+    const tables = crmTables();
     const before = contents(tables);
 
     // People who came only from this account go last, once its conversations, identities, account and mail index are gone.

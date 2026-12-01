@@ -1,5 +1,5 @@
 // Copied from the kit (packages/core/test/browser-host.ts at kit main 1713f6a). The core package
-// doesn't ship its test host, so People keeps this copy to run its view in the same strict host.
+// doesn't ship its test host, so CRM keeps this copy to run its view in the same strict host.
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { McpUiHostContext } from "@modelcontextprotocol/ext-apps";
 

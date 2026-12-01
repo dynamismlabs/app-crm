@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import type { Ctx } from '../src/people/domain/context.js';
+import type { Ctx } from '../src/crm/domain/context.js';
 import { call, chat, owner, setup, teardown, createScope } from './helpers.js';
 import { fakeHost } from './fakes.js';
 
@@ -59,7 +59,7 @@ describe('Ri follow-ups', () => {
     const person = (await call('save_person', { name: 'Sam Okafor' }, me)).record;
     const denied = await call('create_follow_up', { subject: { kind: 'person', id: person.id }, title: 'Arrange discovery call', operationId: randomUUID() }, me);
     expect(denied.link.status).toBe('failed');
-    expect(denied.link.lastError).toMatch(/Allow People to create Ri tasks in Sources/);
+    expect(denied.link.lastError).toMatch(/Allow CRM to create Ri tasks in Sources/);
     const linked = await call('create_follow_up', { subject: { kind: 'person', id: person.id }, title: 'Existing task', existingTaskId: 'existing-7' }, me);
     expect(linked.link).toMatchObject({ status: 'linked', taskId: 'existing-7' });
   });

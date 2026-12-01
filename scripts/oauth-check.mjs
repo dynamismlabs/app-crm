@@ -1,8 +1,8 @@
-// Connect to a running People the way any MCP client does, and use it.
+// Connect to a running CRM the way any MCP client does, and use it.
 //
 //   node scripts/oauth-check.mjs http://127.0.0.1:<port>/mcp
 //
-// It registers a client, prints the address of People's consent screen to
+// It registers a client, prints the address of CRM's consent screen to
 // open in a browser (no sign-in on this computer), waits for the approval to
 // come back to its own loopback address, exchanges the code for a token with
 // PKCE, then lists the tools and reads with them. Nothing is saved: the client
@@ -14,7 +14,7 @@ import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
 
 const serverUrl = process.argv[2];
 if (!serverUrl) { console.error("Usage: node scripts/oauth-check.mjs <app address>/mcp"); process.exit(64); }
-const name = process.argv[3] ?? "People OAuth check";
+const name = process.argv[3] ?? "CRM OAuth check";
 
 let resolveCode;
 const codeArrived = new Promise((resolve) => { resolveCode = resolve; });
@@ -51,7 +51,7 @@ try {
   const code = await Promise.race([codeArrived, new Promise((_, reject) => setTimeout(() => reject(new Error("No approval within 5 minutes")), 300_000))]);
   step("finish", await auth(provider, { serverUrl, authorizationCode: code }));
   step("token", tokens?.access_token ? `received (expires in ${tokens.expires_in}s, refresh ${tokens.refresh_token ? "yes" : "no"})` : "missing");
-  const mcp = new Client({ name: "people-oauth-check", version: "1" });
+  const mcp = new Client({ name: "crm-oauth-check", version: "1" });
   await mcp.connect(new StreamableHTTPClientTransport(new URL(serverUrl), { authProvider: provider }));
   const tools = (await mcp.listTools()).tools;
   step("tools", `${tools.length}: ${tools.map((tool) => tool.name).join(" ")}`);
