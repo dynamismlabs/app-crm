@@ -509,10 +509,20 @@ CREATE TABLE app_invocations (id TEXT PRIMARY KEY, actor TEXT NOT NULL, action T
 -- statement-breakpoint
 CREATE TABLE evidence_blobs (digest TEXT PRIMARY KEY, created_at TEXT NOT NULL, size INTEGER NOT NULL, bytes BLOB NOT NULL);`;
 
+/**
+ * CRM was People until 2026-12-01, and its job was `update_people`. The kit keeps a job's checkpoint
+ * and runs by its name, so they move to `update_crm` and the sync goes on from where it was rather
+ * than starting over. A fresh install has nothing to move.
+ */
+const V5 = `UPDATE job_state SET job = 'update_crm' WHERE job = 'update_people' AND NOT EXISTS (SELECT 1 FROM job_state WHERE job = 'update_crm');
+-- statement-breakpoint
+UPDATE job_runs SET job = 'update_crm' WHERE job = 'update_people';`;
+
 /** In order. The kit applies these after its own migrations, at startup. */
 export const CRM_MIGRATIONS = [
   { id: "app-0001", sql: V1 },
   { id: "app-0002", sql: V2 },
   { id: "app-0003", sql: V3 },
   { id: "app-0004", sql: V4 },
+  { id: "app-0005", sql: V5 },
 ];

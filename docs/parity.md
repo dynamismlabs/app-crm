@@ -279,6 +279,10 @@ The service definition: through `ff47742` only `serve --install` wrote the launc
 
 ## Evidence
 
+December 1, 2026, core 0.2.13 (kit `ba80008`, CRM `v0.2.0`):
+- People is now CRM: id `crm`, name CRM, `formerIds: ["people"]`. Core 0.2.13 (kit #37) moves `~/.local/share/people` to `~/.local/share/crm` when CRM installs, once the old service is uninstalled. Ri's Update does that move for an app it installed (dynamismlabs/ri#93). Migration app-0005 carries the job's checkpoint and runs from `update_people` to `update_crm`, so the sync goes on from where it was (`test/rename.test.ts`).
+- `pnpm typecheck`, `pnpm test` and `pnpm test:host` pass.
+
 November 30, core 0.2.12 (kit `eb1be2c`, CRM `v0.1.10`):
 - Core 0.2.12 (kit `eb1be2c`, #36) keeps the app's connection to Ri when you start Connect again and then cancel or close Ri's window. Before, starting it deleted the connection before you approved, so canceling left the app disconnected and its syncs stopped. The new approval's tokens replace the old ones only once it finishes. For CRM that is mail and calendar sync.
 - `upgrade --core` switched the installed service with every check passing. The fix is tested in the kit (`tests/host-hub.test.ts`). Not run: canceling in Ri for real.
