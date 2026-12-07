@@ -174,6 +174,33 @@ describe('Today after connecting to Ri', () => {
   });
 });
 
+describe('the first sync after connecting to Ri', () => {
+  /** What the welcome screen reads: open_view's setup, as Ri's connection to CRM sees it. */
+  async function setupSeen() {
+    const ri = await createTestConnection(state.platform!, { name: 'Ri' });
+    return (await mcp(ri.accessToken, 'tools/call', { name: 'open_view', arguments: { path: '/today', query: {} } })).structuredContent.result.data.setup as { people: number; grantedAccounts: number; hubChecked: boolean };
+  }
+
+  it('runs the moment CRM connects (core 0.2.16 afterConnect), and Today learns which accounts Ri lends', async () => {
+    // The kit runs each afterConnect job when the hub connection finishes (tests/host-hub.test.ts in the kit).
+    expect(application.jobs?.filter((job) => job.afterConnect).map((job) => job.name)).toEqual(['update_crm']);
+    state.platform!.connectors = riHub(world().capability, [{ id: 'g1', email: OWNER, box: 'personal' }], { g1: EVERYTHING });
+    // Before the first sync, CRM hasn't heard from Ri: Today says it's checking.
+    expect(await setupSeen()).toMatchObject({ people: 0, grantedAccounts: 0, hubChecked: false });
+    await (await runJobNow(application, state.platform!, 'update_crm')).done;
+    // One Google account lends mail and calendar: one account, not two.
+    const after = await setupSeen();
+    expect(after).toMatchObject({ grantedAccounts: 1, hubChecked: true });
+    expect(after.people).toBeGreaterThan(0);
+  });
+
+  it('Ri lends no email or calendar account: checked, and none to read', async () => {
+    state.platform!.connectors = riHub(world().capability, [{ id: 'g1', email: OWNER, box: 'personal' }], { g1: [] });
+    await (await runJobNow(application, state.platform!, 'update_crm')).done;
+    expect(await setupSeen()).toMatchObject({ people: 0, grantedAccounts: 0, hubChecked: true });
+  });
+});
+
 describe('what CRM asks Ri to tick when it connects', () => {
   it('asks for its capabilities and every tool it calls, since Ri\'s hub advertises no scope of its own', async () => {
     const http = await import('node:http');

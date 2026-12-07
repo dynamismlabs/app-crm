@@ -227,6 +227,27 @@ test("in a host without drafts, links or files, nothing is sent and CRM offers w
   } finally { await host.close(); }
 });
 
+test("when the kit says CRM's data changed, the open view shows it without being reopened", async ({ page }) => {
+  await seeded(page);
+  const host = await openHost(page, { write: true });
+  const { view } = host;
+  try {
+    await host.mount("open_crm", { path: "/people" });
+    await expect(view.getByRole("tab", { name: "People" })).toBeVisible();
+    await expect(view.getByText("Maya Chen").first()).toBeVisible();
+    // A change made elsewhere: here the host's model; in Ri, CRM's first sync after it connects.
+    const saved = await host.call("save_person", { name: "Wren Okafor" });
+    expect(saved.isError).toBeFalsy();
+    await host.page.waitForTimeout(1500);
+    await expect(view.getByText("Wren Okafor")).toHaveCount(0);
+    // The kit's signal (core 0.2.14): the hub connection finished, or a tool's result arrived.
+    const frame = (await (await host.page.locator("#app-frame").elementHandle())!.contentFrame())!;
+    await frame.evaluate(() => window.dispatchEvent(new Event("app-data-changed")));
+    await expect(view.getByText("Wren Okafor").first()).toBeVisible();
+    expect(host.failures).toEqual([]);
+  } finally { await host.close(); }
+});
+
 test("a connection limited to some sources sees only those, and not the person's own work", async ({ page }) => {
   await seeded(page);
   const host = await openHost(page, { sources: ["manual"], write: true });

@@ -2,7 +2,7 @@ import { AppError } from '../../lib/contract.js';
 import { accountSource } from '../../lib/data.js';
 import type { AppInvocation } from '../../lib/contract.js';
 import { z } from 'zod/v3';
-import { accessOf, ctx, granted, readScope, requireOwner, writeScope } from '../runtime.js';
+import { accessOf, ctx, granted, hubAccounts, readScope, requireOwner, writeScope } from '../runtime.js';
 import { Labels, extractionSetting } from '../domain/coverage.js';
 import { dataRevision, isAccountSource, touch } from '../domain/scope.js';
 import { describeViewContext, viewContextSchema } from '../domain/context-packets.js';
@@ -24,7 +24,7 @@ const openData = z.object({
   fixture: z.boolean(),
   owner: z.boolean(),
   canWrite: z.boolean(),
-  setup: z.object({ people: z.number().int().min(0), organizations: z.number().int().min(0), accounts: z.number().int().min(0), grantedAccounts: z.number().int().min(0) }).strict(),
+  setup: z.object({ people: z.number().int().min(0), organizations: z.number().int().min(0), accounts: z.number().int().min(0), grantedAccounts: z.number().int().min(0), hubChecked: z.boolean() }).strict(),
   navigation: navigationSchema,
   pinnedViews: z.array(z.object({ id: z.string(), label: z.string().max(120), recordKind: z.enum(['person', 'organization', 'opportunity']) }).strict()).max(8),
   extraction: z.object({ status: z.enum(['off', 'on', 'paused', 'unavailable']), reason: z.string().max(300).nullable() }).strict(),
@@ -61,7 +61,7 @@ export const commonActions = [
     output: z.object({ resource: z.literal(RESOURCE), data: openData, scope: z.object({ actions: z.array(z.string()).max(100), bindings: z.record(z.string(), z.unknown()).optional() }).strict() }).strict(),
     audience: ['user', 'agent'], effect: 'read', retry: 'read_safe', errors: READ_ERRORS,
     examples: [{ input: { path: '/today', query: {} }, output: { resource: RESOURCE, data: {
-      revision: 'o12', route: { section: 'today', id: null }, fixture: true, owner: true, canWrite: true, setup: { people: 6, organizations: 3, accounts: 2, grantedAccounts: 0 },
+      revision: 'o12', route: { section: 'today', id: null }, fixture: true, owner: true, canWrite: true, setup: { people: 6, organizations: 3, accounts: 2, grantedAccounts: 0, hubChecked: true },
       navigation: { companies: 'shown', pipelines: 'shown', landing: 'today', companiesOffered: false }, pinnedViews: [], extraction: { status: 'paused', reason: null }, collections: [{ key: 'manual', label: 'Your records' }], access: null,
       query: {}, attention: { reconnect: 0, failed: 0, reviews: 1 },
     }, scope: { actions: ['list_people', 'get_person'] } } }],
@@ -80,12 +80,15 @@ export const commonActions = [
       const people = Number(c.db.get<{ count: number }>('SELECT COUNT(*) AS count FROM persons WHERE merged_into IS NULL')?.count ?? 0);
       const organizations = Number(c.db.get<{ count: number }>('SELECT COUNT(*) AS count FROM organizations WHERE merged_into IS NULL')?.count ?? 0);
       const canWrite = owner || scope.operations.has('write');
+      // Ri answered which accounts it lends CRM (none, perhaps). Until then the first sync is still asking.
+      const hub = hubAccounts(c.db);
+      const hubChecked = invocation.principal.kind === 'fixture' || (!!hub.checkedAt && !hub.error);
       const data = {
         revision: dataRevision(c, scope),
         route: where,
         fixture: !!c.settings.get('fixture', z.unknown(), null),
         owner, canWrite,
-        setup: owner ? { people, organizations, accounts: c.accounts.list().length, grantedAccounts: accessOf(invocation)?.accounts.length ?? 0 } : { people: 0, organizations: 0, accounts: 0, grantedAccounts: 0 },
+        setup: owner ? { people, organizations, accounts: c.accounts.list().length, grantedAccounts: new Set(accessOf(invocation)?.accounts.map((grant) => grant.account)).size, hubChecked } : { people: 0, organizations: 0, accounts: 0, grantedAccounts: 0, hubChecked: false },
         navigation, pinnedViews: pinnedViews(c, scope),
         extraction: { status: extraction.status, reason: extraction.reason },
         collections: c.db.all<{ source_key: string; label: string }>('SELECT source_key, label FROM collections WHERE archived_at IS NULL ORDER BY source_key = \'manual\' DESC, label LIMIT 50').filter((row) => owner || scope.sources.has(row.source_key)).map((row) => ({ key: row.source_key as 'manual', label: row.label })),

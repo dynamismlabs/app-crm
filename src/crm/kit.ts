@@ -403,8 +403,10 @@ function personLink(person: { id: string; name: string; company: { name: string 
   return { path: `/people/${person.id}`, title: person.name, ...(detail ? { description: detail } : {}) };
 }
 
+// It also runs the moment CRM connects to Ri (`afterConnect`), so the first people arrive
+// without waiting up to five minutes for the schedule.
 export const crmJobs: Job[] = [
-  defineJob({ name: 'update_crm', title: 'Update from your accounts', schedule: 'every 5 minutes', action: 'update_crm' }),
+  defineJob({ name: 'update_crm', title: 'Update from your accounts', schedule: 'every 5 minutes', action: 'update_crm', afterConnect: true }),
 ];
 
 export const crmKitActions: Action[] = [...crmActions.map(fromCrm), recordTitle, runJob];

@@ -110,13 +110,16 @@ export function TodayView() {
 
 /**
  * The first open: three equal ways in, none of them a setup decision. Once
- * accounts are granted, people appear as each page is read, so this screen
- * gives way on its own.
+ * CRM is connected to Ri its first sync starts at once, and this screen looks
+ * again every few seconds, so it gives way on its own as people arrive.
  */
 function Welcome({ coverage }: { coverage: Coverage }) {
   const ui = useCrm();
   const app = useRiApp();
-  const reading = ui.data.setup.grantedAccounts > 0;
+  const { grantedAccounts, hubChecked } = ui.data.setup;
+  const linked = app.hubState === 'connected';
+  useFirstSync(linked, app.refresh);
+  const reading = grantedAccounts > 0;
   return (
     <div className="pe-stack pe-stack--loose">
       <p className="pe-lead">Start with any one of these. Nothing needs to be organized first.</p>
@@ -125,8 +128,18 @@ function Welcome({ coverage }: { coverage: Coverage }) {
           <h2 className="ri-h3">Connect email and calendar</h2>
           <p>Choose the exact accounts and calendars in Ri. CRM reads the last 90 days of mail and a year of calendar by default (you can change either), keeps what it reads on this computer and never sends anything.</p>
           {reading
-            ? <p className="pe-small pe-muted">{ui.data.setup.grantedAccounts === 1 ? 'One account is' : `${ui.data.setup.grantedAccounts} accounts are`} being read. People appear as each page arrives.</p>
-            : <Button variant="primary" onClick={() => void app.manageAccess()}>Connect email and calendar</Button>}
+            ? <p className="pe-small pe-muted" role="status">{grantedAccounts === 1 ? 'One account is' : `${grantedAccounts} accounts are`} being read. People appear here as each page arrives.</p>
+            : linked && !hubChecked
+              ? <p className="pe-small pe-muted" role="status">Connected to Ri. CRM is checking which accounts it may read.</p>
+              : linked
+                ? <>
+                    <p className="pe-small pe-muted" role="status">Connected to Ri, but Ri doesn&rsquo;t lend CRM an email or calendar account yet.</p>
+                    <Button onClick={() => void app.manageAccess()}>Manage access</Button>
+                  </>
+                : <>
+                    {app.approving && <p className="pe-small pe-muted" role="status">Approve CRM in Ri&rsquo;s window. This page updates when you do.</p>}
+                    <Button variant="primary" onClick={() => void app.manageAccess()}>Connect email and calendar</Button>
+                  </>}
         </li>
         <li>
           <h2 className="ri-h3">Import contacts</h2>
@@ -142,6 +155,25 @@ function Welcome({ coverage }: { coverage: Coverage }) {
       <CoverageFooter coverage={coverage} />
     </div>
   );
+}
+
+/** Ten minutes of looking again: every 5 seconds for the first minute, then every 15. */
+const FIRST_SYNC_WATCH = { minutes: 10, early: 5_000, later: 15_000 };
+/** While CRM is connected and has no people yet, look again for what the first sync brought. */
+function useFirstSync(watching: boolean, refresh: () => Promise<void>) {
+  useEffect(() => {
+    if (!watching) return;
+    const started = Date.now();
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const next = () => {
+      const elapsed = Date.now() - started;
+      if (stopped || elapsed > FIRST_SYNC_WATCH.minutes * 60_000) return;
+      timer = setTimeout(() => { void refresh().finally(next); }, elapsed < 60_000 ? FIRST_SYNC_WATCH.early : FIRST_SYNC_WATCH.later);
+    };
+    next();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [watching, refresh]);
 }
 
 export function FollowUpsView() {

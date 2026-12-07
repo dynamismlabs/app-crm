@@ -279,6 +279,12 @@ The service definition: through `ff47742` only `serve --install` wrote the launc
 
 ## Evidence
 
+December 6, 2026, core 0.2.16 (kit `1fcf6a7`, CRM `v0.2.3`):
+- After connecting CRM in Ri, nothing seemed to happen: the sync waited for its five-minute schedule, Today kept its Connect button, and nothing said whether CRM would start reading. Core 0.2.16 (kit #41) runs a job marked `afterConnect` as soon as the hub connection finishes, and `update_crm` is now marked, so the first sync starts at once (`test/hub-invalid.test.ts`).
+- CRM's screens now reload on the kit's `app-data-changed` signal, in the browser and inside an assistant. The 0.2.15 entry below said Today would show the accounts without a reload, but CRM's own view didn't listen for that signal. It does now (`test/crm.browser.spec.ts`, which fails without the listener).
+- The first-open screen says where things stand. Before connecting, a Connect button, with "Approve CRM in Ri's window" while that's open. Right after connecting, "Connected to Ri. CRM is checking which accounts it may read." Then how many accounts are being read, or that Ri lends none, with Manage access. While CRM is connected and has no people, it looks again every 5 seconds for a minute, then every 15, for ten minutes at most, so it gives way to Today as people arrive. `open_view`'s setup adds `hubChecked`, and `grantedAccounts` counts accounts rather than grants (one Google account lending mail and calendar said "2 accounts").
+- `pnpm typecheck`, `pnpm test` (153) and `pnpm test:host` (5) pass. Not run: Ri itself.
+
 December 6, 2026, core 0.2.15 (kit `20b8b27`, CRM `v0.2.2`):
 - Today and People failed in Ri with `MCP tool "get_today" from "crm_at_ri" failed: Invalid` once Ri lent more than one Google account. CRM keys each account by the name Ri's `choose_account` gives it, Ri names a Google account "address (OAuth client label)" when it has a label, and `sourceKeySchema` allowed no spaces, so every answer that carries coverage failed CRM's own output schema. Account names may now hold spaces, up to `ACCOUNT_NAME_MAX` (191, inside the kit's 200 for a source id). `test/hub-invalid.test.ts` runs the whole path against a hub that names accounts as Ri does.
 - Core 0.2.15 (kit #40) reports an action's own answer failing its schema as the app's bug, with the field ("get_today gave an answer that doesn't match its own format (coverage.accounts.0.source: Invalid)"), and logs every problem. Before, it read as the caller's bad input with zod's bare message.

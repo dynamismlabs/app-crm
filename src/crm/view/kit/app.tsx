@@ -48,6 +48,12 @@ export interface RiApp<TData = unknown> {
   ask(prompt: string): Promise<void>;
   openSources(): Promise<void>;
   manageAccess(): Promise<void>;
+  /** CRM's link to Ri, which lends it mail and calendar: null while it loads or when CRM uses no hub. */
+  hubState: "not_connected" | "connected" | "reconnect" | "unreachable" | null;
+  /** The person is approving CRM in a window Ri opened. */
+  approving: boolean;
+  /** Open the current place again and show what changed, as the kit's data-changed signal does. */
+  refresh(): Promise<void>;
   setLocation(path: string, options?: { replace?: boolean; push?: boolean }): void;
   goBack(fallback: string): void;
   moves: number;
@@ -197,7 +203,7 @@ export function RiAppProvider({ children, initialPath, openSettings }: RiAppProv
   const hub = useHubConnect();
   const hubRef = useRef(hub);
   hubRef.current = hub;
-  const here = () => embedded || typeof window === "undefined" ? stack.current.at(-1) ?? "/" : window.location.pathname + window.location.search;
+  const here = useCallback(() => embedded || typeof window === "undefined" ? stack.current.at(-1) ?? "/" : window.location.pathname + window.location.search, [embedded]);
 
   // Ri gave the view the `data` part of the opener's result. open_view returns { resource, data, scope }.
   const open = useCallback(async (place: string) => {
@@ -215,6 +221,14 @@ export function RiAppProvider({ children, initialPath, openSettings }: RiAppProv
       for (const listener of movers.current) listener(value);
     }
   }, []);
+  // The same place again. A move that starts meanwhile wins: this answer is for where the person was.
+  const refresh = useCallback(async () => {
+    const ticket = latest.current;
+    try {
+      const value = await open(here());
+      if (ticket === latest.current) { receive(value, false); setError(null); }
+    } catch { /* The place still shows what it had. */ }
+  }, [open, receive, here]);
   const moveTo = useCallback(async (place: string) => {
     const ticket = ++latest.current;
     try {
@@ -253,13 +267,19 @@ export function RiAppProvider({ children, initialPath, openSettings }: RiAppProv
     const onPop = () => { void moveTo(window.location.pathname + window.location.search); };
     window.addEventListener("popstate", onPop);
     // Coming back to the page refreshes what it shows, as Ri did after changes elsewhere.
-    const onVisible = () => {
-      if (document.visibilityState !== "visible") return;
-      void open(window.location.pathname + window.location.search).then((value) => receive(value, false), () => undefined);
-    };
+    const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => { window.removeEventListener("popstate", onPop); document.removeEventListener("visibilitychange", onVisible); };
-  }, [embedded, moveTo, open, receive]);
+  }, [embedded, moveTo, refresh]);
+
+  // The kit says the app's data changed: CRM connected to Ri, the host delivered a tool's result,
+  // or a saved change reached the server. In the browser and inside an assistant alike.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onChanged = () => { void refresh(); };
+    window.addEventListener("app-data-changed", onChanged);
+    return () => window.removeEventListener("app-data-changed", onChanged);
+  }, [refresh]);
 
   // What the person is looking at reaches the assistant through the kit's bounded context:
   // the section, its path (which Open in browser and open_crm can open again), its filters and the open record.
@@ -284,6 +304,7 @@ export function RiAppProvider({ children, initialPath, openSettings }: RiAppProv
   const actions = useMemo(() => ({
     call: async <T,>(action: string, input: Record<string, unknown> = {}, options: { invocationId?: string } = {}) =>
       (await clientRef.current.call<T>(action, options.invocationId ? { ...input, requestId: options.invocationId } : input)) as T,
+    refresh,
     context(state: unknown) { place.current!.push(state); },
     selectRecords(records: { id: string; title: string }[], total?: number) {
       clientRef.current.selectMany(records.slice(0, 50), total ?? records.length);
@@ -370,16 +391,18 @@ export function RiAppProvider({ children, initialPath, openSettings }: RiAppProv
         : { name, mimeType: file.mimeType, data: Uint8Array.from(atob(file.base64!), (char) => char.charCodeAt(0)) });
       if (!saved) throw new Error("This app can't save files here. Use Open in browser to export.");
     },
-  }), [embedded, moveTo]);
+  }), [embedded, moveTo, refresh]);
 
   const follow = useCallback<Follow>((listener) => {
     movers.current.add(listener);
     return () => { movers.current.delete(listener); };
   }, []);
+  const hubState = hub.hub?.wanted && hub.hub.source === "hub" ? hub.hub.state : null;
+  const approving = !!hub.approving;
   const value = useMemo<RiApp>(() => ({
-    data, revision, theme, connected: data !== undefined, error, moves, embedded,
+    data, revision, theme, connected: data !== undefined, error, moves, embedded, hubState, approving,
     canAsk: embedded && client.can.draft, canDownload: client.can.download, ...actions,
-  }), [data, revision, theme, error, moves, embedded, client.can.draft, client.can.download, actions]);
+  }), [data, revision, theme, error, moves, embedded, hubState, approving, client.can.draft, client.can.download, actions]);
   return (
     <RiAppContext.Provider value={value}>
       <FollowContext.Provider value={follow}>
