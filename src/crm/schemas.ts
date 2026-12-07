@@ -8,7 +8,13 @@ import { z } from 'zod/v3';
 export const idSchema = z.string().min(1).max(128).regex(/^[A-Za-z0-9:_.@+-]+$/);
 export const instantSchema = z.string().min(10).max(40);
 export const localDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-export const sourceKeySchema = z.string().min(1).max(200).regex(/^(manual|collection:[A-Za-z0-9-]{1,64}|import:[A-Za-z0-9-]{1,64}|account:[^\s]{1,128})$/);
+/**
+ * An account is keyed by the name Ri lends it under: its address, or with several accounts the name
+ * Ri's `choose_account` gives, which can hold spaces ("ada@example.com (Work)" when Google has more
+ * than one OAuth client in Ri). Any such name is a valid key, up to the kit's 200-character source id.
+ */
+export const ACCOUNT_NAME_MAX = 191;
+export const sourceKeySchema = z.string().min(1).max(200).regex(/^(manual|collection:[A-Za-z0-9-]{1,64}|import:[A-Za-z0-9-]{1,64}|account:(?!\s)[^\u0000-\u001f\u007f]{1,191})$/);
 export const collectionKeySchema = z.string().regex(/^(manual|collection:[A-Za-z0-9-]{1,64})$/);
 export const revisionSchema = z.number().int().min(0);
 const name = z.string().min(1).max(200);
