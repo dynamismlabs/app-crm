@@ -175,15 +175,15 @@ describe('Today after connecting to Ri', () => {
 });
 
 describe('what CRM asks Ri to tick when it connects', () => {
-  it('asks for Ri\'s advertised scope ("content"), not the tools CRM needs, so Ri\'s dialog pre-ticks none of them', async () => {
+  it('asks for its capabilities and every tool it calls, since Ri\'s hub advertises no scope of its own', async () => {
     const http = await import('node:http');
-    const requests: string[] = [];
-    // Ri's OAuth metadata, as src/lib/oauth/issuer.ts serves it (scopes_supported: [OAUTH_SCOPE] = ["content"]).
+    // Ri's OAuth metadata as src/lib/oauth/issuer.ts serves it: its own MCP endpoint's scope ("content") for
+    // outside assistants, and none for the hub, so an app asks for what it needs and Ri's dialog pre-ticks that.
     const server = http.createServer((req, res) => {
       const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-      requests.push(`${req.method} ${req.url}`);
       const json = (body: unknown) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-      if (req.url?.startsWith('/.well-known/oauth-protected-resource')) return json({ resource: `${origin}/api/integrations/mcp`, authorization_servers: [origin], scopes_supported: ['content'], bearer_methods_supported: ['header'], resource_name: 'Ri' });
+      if (req.url === '/.well-known/oauth-protected-resource/api/integrations/mcp') return json({ resource: `${origin}/api/integrations/mcp`, authorization_servers: [origin], bearer_methods_supported: ['header'], resource_name: 'Ri: your accounts for your apps' });
+      if (req.url?.startsWith('/.well-known/oauth-protected-resource')) return json({ resource: `${origin}/api/mcp`, authorization_servers: [origin], scopes_supported: ['content'], bearer_methods_supported: ['header'], resource_name: 'Ri' });
       if (req.url?.startsWith('/.well-known/oauth-authorization-server')) return json({ issuer: origin, authorization_endpoint: `${origin}/oauth/authorize`, token_endpoint: `${origin}/api/oauth/token`, registration_endpoint: `${origin}/api/oauth/register`, scopes_supported: ['content'], response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], token_endpoint_auth_methods_supported: ['none'], code_challenge_methods_supported: ['S256'] });
       if (req.url === '/api/oauth/register') {
         let raw = ''; req.on('data', (chunk) => { raw += chunk; });
@@ -197,10 +197,13 @@ describe('what CRM asks Ri to tick when it connects', () => {
       const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/integrations/mcp`;
       (state.platform as unknown as { hubURL: string }).hubURL = url;
       const ri = await createTestConnection(state.platform!, { name: 'Ri' });
-      const changed = await mcp(ri.accessToken, 'tools/call', { name: 'change_settings', arguments: { change: 'connect_hub', url } });
-      const authorizationUrl = new URL(changed.structuredContent.authorizationUrl ?? changed.structuredContent.result?.authorizationUrl);
+      // The view's own Connect (core 0.2.14's connect_hub).
+      const connected = await mcp(ri.accessToken, 'tools/call', { name: 'connect_hub', arguments: { url } });
+      const authorizationUrl = new URL(connected.structuredContent.result.authorizationUrl);
       // What Ri's dialog pre-ticks comes from this (ri: src/lib/integrations/hub/grant.ts requestedNames).
-      expect(authorizationUrl.searchParams.get('scope')).toBe('content');
+      const asked = new Set(authorizationUrl.searchParams.get('scope')!.split(' '));
+      expect(asked.has('content')).toBe(false);
+      for (const word of ['mail.read', 'calendar.read', ...Object.values(HUB_TOOLS).filter((tool) => !['gmail__search_messages', 'gmail__get_message'].includes(tool))]) expect(asked.has(word), word).toBe(true);
     } finally { server.close(); }
   });
 });

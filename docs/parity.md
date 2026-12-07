@@ -279,6 +279,13 @@ The service definition: through `ff47742` only `serve --install` wrote the launc
 
 ## Evidence
 
+December 6, 2026, core 0.2.15 (kit `20b8b27`, CRM `v0.2.2`):
+- Today and People failed in Ri with `MCP tool "get_today" from "crm_at_ri" failed: Invalid` once Ri lent more than one Google account. CRM keys each account by the name Ri's `choose_account` gives it, Ri names a Google account "address (OAuth client label)" when it has a label, and `sourceKeySchema` allowed no spaces, so every answer that carries coverage failed CRM's own output schema. Account names may now hold spaces, up to `ACCOUNT_NAME_MAX` (191, inside the kit's 200 for a source id). `test/hub-invalid.test.ts` runs the whole path against a hub that names accounts as Ri does.
+- Core 0.2.15 (kit #40) reports an action's own answer failing its schema as the app's bug, with the field ("get_today gave an answer that doesn't match its own format (coverage.accounts.0.source: Invalid)"), and logs every problem. Before, it read as the caller's bad input with zod's bare message.
+- Core 0.2.14 (kit #39): connecting to Ri from CRM's view is its own non-destructive tool, `connect_hub`, so Ri asks once, in its account dialog, instead of first "Allow this app operation?" over `change_settings`. Once Ri reports the connection, every screen loads again, so Today shows the accounts without a reload. CRM still asks Ri for `mail.read`, `calendar.read` and every tool it calls, which Ri's dialog pre-ticks (`test/hub-invalid.test.ts`, against Ri's hub metadata, which advertises no scope of its own).
+- An account Ri lent without a tool CRM needs still reads as "needs reconnecting" (`forbidden` is counted with `revoked` in `sync.ts`), though the fix is on CRM's page in Ri. Not changed yet. Its Sources row says which tool.
+- `pnpm typecheck`, `pnpm test` (151) and `pnpm test:host` (4) pass. Not run: Ri itself.
+
 December 1, 2026, core 0.2.13 (kit `ba80008`, CRM `v0.2.0`):
 - People is now CRM: id `crm`, name CRM, `formerIds: ["people"]`. Core 0.2.13 (kit #37) moves `~/.local/share/people` to `~/.local/share/crm` when CRM installs, once the old service is uninstalled. Ri's Update does that move for an app it installed (dynamismlabs/ri#93). Migration app-0005 carries the job's checkpoint and runs from `update_people` to `update_crm`, so the sync goes on from where it was (`test/rename.test.ts`).
 - `pnpm typecheck`, `pnpm test` and `pnpm test:host` pass.
