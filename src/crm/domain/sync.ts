@@ -46,6 +46,23 @@ function kindFor(binding: string): 'mail' | 'calendar' | null {
   return binding === 'mail' ? 'mail' : binding === 'calendar' ? 'calendar' : null;
 }
 
+/** When what Ri lends CRM (its tools, and the accounts behind them) last changed. Set by the hub refresh. */
+export const LEND_CHANGED_KEY = 'hub.lendChangedAt';
+/** How often an account Ri refused is tried again when nothing CRM can see has changed. */
+export const REFUSED_RECHECK_MS = 30 * 60_000;
+
+/**
+ * Ri refused an account: its access was revoked, or a tool CRM needs wasn't ticked. That
+ * stops its job rather than retrying on the usual backoff. It runs again once what Ri lends
+ * has changed since, which covers a newly ticked tool and the link to Ri coming back. A
+ * sign-in renewed inside Ri looks the same from here, so it also runs every half hour.
+ */
+function worthAnotherTry(ctx: Ctx, job: JobRecord) {
+  const failedAt = Date.parse(job.updatedAt);
+  const lendChanged = Date.parse(ctx.settings.get(LEND_CHANGED_KEY, z.string(), ''));
+  return lendChanged > failedAt || ctx.now().getTime() - failedAt >= REFUSED_RECHECK_MS;
+}
+
 /** Ensure one job per automatic account and kind, plus enrichment, briefing and linking jobs with pending work. */
 export function ensureJobs(ctx: Ctx, accounts: Access['accounts'], options: { automaticOnly: boolean }) {
   for (const grant of accounts) {
@@ -54,7 +71,8 @@ export function ensureJobs(ctx: Ctx, accounts: Access['accounts'], options: { au
     const setup = ensureAccountSetup(ctx, grant.account, kind);
     const source = accountSource(grant.account);
     const job = ctx.jobs.ensure(kind, source, { idempotent: true });
-    if (setup.paused && job.state !== 'paused') ctx.jobs.pause(source);
+    if (setup.paused) { if (job.state !== 'paused') ctx.jobs.pause(source); }
+    else if (job.state === 'failed' && setup.status === 'reconnect' && worthAnotherTry(ctx, job)) ctx.jobs.retry(job.id);
   }
   for (const row of ctx.db.all<{ kind: string; source_key: string }>("SELECT DISTINCT kind, source_key FROM work_items WHERE state = 'pending' AND kind IN ('extract','attribute','briefing') LIMIT 100")) {
     // Profiles share the briefing lane and its queue kind.

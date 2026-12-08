@@ -27,6 +27,7 @@ import { createContext, type Ctx, type Db, type ScopeResolver } from './domain/c
 import { resolveScope } from './domain/scope.js';
 import { ensureDefaultCollection } from './domain/sources.js';
 import { ensureSearchIndex } from './domain/reindex.js';
+import { LEND_CHANGED_KEY } from './domain/sync.js';
 
 // ─── The database ────────────────────────────────────────────────────────────
 
@@ -263,6 +264,7 @@ async function discover(client: ReturnType<typeof connectors>, tool: string, acc
  */
 export async function refreshHubAccounts(kit: KitContext, c: Ctx): Promise<HubState> {
   const client = connectors(kit);
+  const before = hubAccounts(c.db);
   let state: HubState;
   try {
     const tools = await client.tools();
@@ -282,7 +284,16 @@ export async function refreshHubAccounts(kit: KitContext, c: Ctx): Promise<HubSt
     if (error instanceof SetupRequired) state = { ...state, mail: null, calendar: null, tools: [] };
   } finally { await client.close(); }
   c.settings.set('hub.accounts', state);
+  // An account Ri refused is tried again once this changes (ensureJobs). Not while Ri is
+  // unreachable, when what it lends is only the last thing CRM knew.
+  if (!state.error && lendOf(state) !== lendOf(before)) c.settings.set(LEND_CHANGED_KEY, state.checkedAt);
   return state;
+}
+
+/** What Ri lends CRM, in a form that compares. */
+function lendOf(state: HubState) {
+  const sorted = (items: readonly string[] | undefined) => [...(items ?? [])].sort();
+  return JSON.stringify([sorted(state.tools), sorted(state.mail?.accounts), sorted(state.calendar?.accounts)]);
 }
 
 function toAppError(error: unknown): unknown {

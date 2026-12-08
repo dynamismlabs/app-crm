@@ -105,7 +105,8 @@ function Main({ data }: { data: OpenData }) {
   const sectionLabel = tabs.find((tab) => tab.id === activeTab)?.label ?? 'People';
   const notice = data.fixture
     ? <Notice tone="info" title="Fictional preview">Invented people and messages. Nothing reads an account or sends anything.</Notice>
-    : data.attention.reconnect > 0 ? <Notice tone="warning" title={`${data.attention.reconnect} account${data.attention.reconnect === 1 ? ' needs' : 's need'} reconnecting`} action={<Button size="sm" onClick={() => void app.manageAccess()}>Reconnect</Button>}>Saved records stay available. Updates resume after you reconnect in Ri.</Notice>
+    // Ri refused the account: access revoked, or a tool CRM needs left unticked. Sources names which.
+    : data.attention.reconnect > 0 ? <Notice tone="warning" title={`Ri isn't letting CRM read ${data.attention.reconnect === 1 ? 'one account' : `${data.attention.reconnect} accounts`}`} action={route.section === 'sources' ? undefined : <Button size="sm" onClick={() => commit({ section: 'sources', record: null, query: {} })}>See why</Button>}>Saved records stay available. CRM picks up again by itself once Ri allows it.</Notice>
       : offerCompanies ? <Notice tone="info" title="Show Companies in navigation?" action={<ButtonRow><Button size="sm" onClick={async () => { await navigation.run({ companies: 'shown', companiesOffered: true }); navigation.reset(); setOfferCompanies(false); announce('Companies added to navigation'); }}>Show Companies</Button><Button size="sm" variant="quiet" onClick={async () => { await navigation.run({ companiesOffered: true }); navigation.reset(); setOfferCompanies(false); }}>Not now</Button></ButtonRow>}>You can always open a company from a person.</Notice>
         : undefined;
   const panelId = 'pe-section';

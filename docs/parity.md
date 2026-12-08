@@ -279,6 +279,18 @@ The service definition: through `ff47742` only `serve --install` wrote the launc
 
 ## Evidence
 
+December 7, 2026, core 0.2.16 (CRM `v0.2.4`):
+- **Refused accounts now recover.**
+  - Before: once Ri refused an account (a tool CRM needs left unticked, or access revoked), its sync job stopped for good. Ticking the tool or reconnecting in Ri changed nothing, though the banner said updates would resume.
+  - Now the hub refresh records when what Ri lends CRM changes (`hub.lendChangedAt`; not while Ri is unreachable). A refused account's job runs again on the next update after that, which covers a newly ticked tool and the link to Ri coming back.
+  - A sign-in renewed inside Ri looks the same from CRM, so a refused account is also tried every 30 minutes, never more often.
+  - Tests: `test/hub-invalid.test.ts`. Both new tests fail without the retry, and the first also fails without the marker.
+- **The banner says what's wrong.**
+  - Before: it said "N accounts need reconnecting", with a Reconnect button, for a refusal the person fixes on CRM's page in Ri.
+  - Now it says "Ri isn't letting CRM read one account", and "See why" opens Sources. There the row says "Not allowed by Ri", names the tool, and offers "Manage access in Ri".
+  - This closes the item the 0.2.15 entry left open.
+- `pnpm typecheck`, `pnpm test` (155) and `pnpm test:host` (5) pass. Not run: Ri itself.
+
 December 6, 2026, core 0.2.16 (kit `1fcf6a7`, CRM `v0.2.3`):
 - After connecting CRM in Ri, nothing seemed to happen: the sync waited for its five-minute schedule, Today kept its Connect button, and nothing said whether CRM would start reading. Core 0.2.16 (kit #41) runs a job marked `afterConnect` as soon as the hub connection finishes, and `update_crm` is now marked, so the first sync starts at once (`test/hub-invalid.test.ts`).
 - CRM's screens now reload on the kit's `app-data-changed` signal, in the browser and inside an assistant. The 0.2.15 entry below said Today would show the accounts without a reload, but CRM's own view didn't listen for that signal. It does now (`test/crm.browser.spec.ts`, which fails without the listener).

@@ -1,7 +1,7 @@
 /**
  * Repro: after CRM connects to Ri's hub, its Today page fails with
  * `MCP tool "get_today" from "crm_at_ri" failed: Invalid` and says an account
- * needs reconnecting.
+ * needs reconnecting (since v0.2.4: that Ri isn't letting CRM read it).
  *
  * The hub here answers as Ri's hub does (ri: src/lib/integrations/hub/serve.ts
  * and packages/integrations/src/core/projection-shared.ts): it lists only the
@@ -165,12 +165,42 @@ describe('Today after connecting to Ri', () => {
     expect(seen.today).toBe('ok');
   });
 
-  it('a tool CRM needs left unticked: the account reads as "needs reconnecting"', async () => {
+  it('a tool CRM needs left unticked: Ri isn\'t letting CRM read the account, and Sources says which tool', async () => {
     // Everything but Calendar's sync_events.
     const seen = await connectThenOpenToday([{ id: 'g1', email: OWNER, box: 'personal' }], { g1: EVERYTHING.filter((tool) => tool !== 'google_calendar__sync_events') });
     expect(seen.attention.reconnect).toBe(1);
     expect(seen.rows.find((row) => row.status === 'reconnect')).toMatchObject({ kind: 'calendar', last_error: expect.stringMatching(/hasn't been allowed.*google_calendar__sync_events/) });
     expect(seen.today).toBe('ok');
+  });
+
+  it('once the missing tool is ticked in Ri, the next update reads the account again, with no reconnect', async () => {
+    const connection = [{ id: 'g1', email: OWNER, box: 'personal' }];
+    const refused = await connectThenOpenToday(connection, { g1: EVERYTHING.filter((tool) => tool !== 'google_calendar__sync_events') });
+    expect(refused.attention.reconnect).toBe(1);
+    // Before: the refused job stayed failed for good, whatever Ri lent afterwards.
+    const ticked = await connectThenOpenToday(connection, { g1: EVERYTHING });
+    expect(ticked.rows.map((row) => `${row.kind}:${row.status}`)).toEqual(['calendar:ready', 'mail:ready']);
+    expect(ticked.attention.reconnect).toBe(0);
+  });
+
+  it('an account Ri still refuses is tried again each half hour, not on every update', async () => {
+    const connection = [{ id: 'g1', email: OWNER, box: 'personal' }];
+    const grant = { g1: EVERYTHING.filter((tool) => tool !== 'google_calendar__sync_events') };
+    const calendarJob = () => ctx!.db.get<{ state: string; updated_at: string; last_error: string | null }>("SELECT state, updated_at, last_error FROM app_jobs WHERE kind = 'calendar'")!;
+    await connectThenOpenToday(connection, grant);
+    const refused = calendarJob();
+    expect(refused.state).toBe('failed');
+    // Nothing changed in Ri: the next update leaves it alone.
+    await connectThenOpenToday(connection, grant);
+    expect(calendarJob()).toEqual(refused);
+    // Half an hour on, it asks again, and Ri refuses again.
+    const earlier = new Date(Date.now() - 31 * 60_000).toISOString();
+    ctx!.db.run("UPDATE app_jobs SET updated_at = ? WHERE kind = 'calendar'", earlier);
+    await connectThenOpenToday(connection, grant);
+    const again = calendarJob();
+    expect(again.state).toBe('failed');
+    expect(again.updated_at > earlier).toBe(true);
+    expect(again.last_error).toMatch(/google_calendar__sync_events/);
   });
 });
 

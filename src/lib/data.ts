@@ -239,6 +239,11 @@ export function createJobQueue(db: SqlDatabase, options: { now?: () => Date } = 
       const time = stamp();
       db.prepare("UPDATE app_jobs SET next_eligible_at = ?, updated_at = ? WHERE id = ? AND state = 'pending'").run(time, time, id);
     },
+    /** Run one failed job again now, because what stopped it may have changed. */
+    retry(id: string) {
+      const time = stamp();
+      db.prepare("UPDATE app_jobs SET state = 'pending', attempts = 0, next_eligible_at = ?, updated_at = ? WHERE id = ? AND state = 'failed'").run(time, time, id);
+    },
     remove(sourceKey: string) {
       db.prepare("DELETE FROM app_jobs WHERE source_key = ?").run(sourceKey);
     },

@@ -72,7 +72,7 @@ const STATUS: Record<SourceStatus, { tone: Tone; label: string }> = {
   ready: { tone: "success", label: "Up to date" },
   importing: { tone: "info", label: "Importing" },
   paused: { tone: "neutral", label: "Paused" },
-  reconnect: { tone: "warning", label: "Reconnect needed" },
+  reconnect: { tone: "warning", label: "Not allowed by Ri" },
   error: { tone: "danger", label: "Update failed" },
   not_started: { tone: "neutral", label: "Not started" },
 };
@@ -353,7 +353,7 @@ function AccountCard({ account, zone, now, busy, failure, act, props, onDelete, 
 
       <div className="ri-account__actions">
         {account.status === "reconnect" && (
-          <Button variant="primary" busy={busy === key("reconnect")} onClick={() => void act(key("reconnect"), props.onManageAccess)}>Reconnect in Ri</Button>
+          <Button variant="primary" busy={busy === key("reconnect")} onClick={() => void act(key("reconnect"), props.onManageAccess)}>Manage access in Ri</Button>
         )}
         {account.automatic ? (
           <Button busy={busy === key("pause")} onClick={() => void act(key("pause"), () => props.onPause(account.id), `Updates paused for ${account.label}`)}>Pause updates</Button>
