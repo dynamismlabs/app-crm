@@ -38,6 +38,8 @@ export interface SourceAccount {
   pending?: number;
   failed?: number;
   error?: string | null;
+  /** Something worth knowing that isn't a failure, such as items set aside to try again. */
+  notice?: string | null;
 }
 export interface SourceImport { id: string; name: string; kind: string; importedAt: string; records: number; status: string }
 export interface SourceShare { id: string; label: string; actor: string; sources: string[]; createdAt: string }
@@ -349,6 +351,7 @@ function AccountCard({ account, zone, now, busy, failure, act, props, onDelete, 
       {account.error && (
         <p className="ri-account__error"><DangerIcon /><span>{account.error}</span></p>
       )}
+      {account.notice && <p className="ri-small ri-muted">{account.notice}</p>}
       {accountFailure && <p className="ri-inline-error" role="alert"><DangerIcon /><span>{accountFailure}</span></p>}
 
       <div className="ri-account__actions">

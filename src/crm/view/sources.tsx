@@ -8,7 +8,7 @@ import { dayLabel, updatedLabel, zone } from './format.js';
 import { Failure, Loading, useSave, useCrm } from './shared.js';
 
 interface Sources {
-  accounts: { account: string; source: string; kind: 'mail' | 'calendar'; label: string; granted: boolean; automatic: boolean; status: string; coverage: { from: string | null; to: string | null; partial: boolean }; historyDays: number; calendars: string[]; paused: boolean; lastSuccessAt: string | null; pending: number; failed: number; lastError: string | null; records: number }[];
+  accounts: { account: string; source: string; kind: 'mail' | 'calendar'; label: string; granted: boolean; automatic: boolean; status: string; coverage: { from: string | null; to: string | null; partial: boolean }; historyDays: number; calendars: string[]; paused: boolean; lastSuccessAt: string | null; pending: number; failed: number; lastError: string | null; records: number; setAside?: { count: number; reason: string | null } }[];
   imports: { id: string; source: string; label: string; format: string; fileName: string; counts: Record<string, number>; importedAt: string }[];
   extraction: { enabled: boolean; status: 'off' | 'on' | 'paused' | 'unavailable'; reason: string | null; pending: number; failed: number; briefingsPending: number };
   failedItems: { id: string; kind: string; reason: string; at: string; source: string }[];
@@ -44,6 +44,7 @@ export function SourcesView() {
     status: (item.status === 'disconnected' ? 'reconnect' : item.status) as SourceAccount['status'],
     coverage: item.coverage.from ? { from: local(item.coverage.from)!, to: local(item.coverage.to ?? new Date().toISOString())!, partial: item.coverage.partial } : undefined,
     historyDays: ([30, 90, 365].includes(item.historyDays) ? item.historyDays : 90) as HistoryDays, lastSuccessAt: item.lastSuccessAt, pending: item.pending, failed: item.failed, error: item.lastError,
+    notice: item.setAside?.count ? `Set aside ${item.setAside.count === 1 ? 'one message' : `${item.setAside.count} messages`} Ri couldn't read. The rest keep updating, and CRM tries ${item.setAside.count === 1 ? 'it' : 'them'} again later.${item.setAside.reason ? ` Latest reason: ${item.setAside.reason}` : ''}` : null,
   }));
   const source = (id: string) => id.split('|')[0]!;
   const account = (id: string) => data.accounts.find((item) => `${item.source}|${item.kind}` === id)!;

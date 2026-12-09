@@ -23,7 +23,7 @@ export function CrmScreen() {
   const openSettings = client.embedded ? () => navigate("/settings") : undefined;
   return <>
     {/* Settings, in the browser and inside a host. Inside a host also the way out: Open in browser, at the place the person is in. */}
-    <nav className="crm-top" aria-label="App">{client.embedded ? <><OpenInBrowser /><Link to="/settings">Settings</Link></> : <a href="/settings">Settings</a>}</nav>
+    <nav className="crm-top" aria-label="App">{client.embedded ? <><OpenInBrowser className="crm-top__link" /><Link className="crm-top__link" to="/settings">Settings</Link></> : <a className="crm-top__link" href="/settings">Settings</a>}</nav>
     <RiAppProvider openSettings={openSettings}><AppFrame><CrmApp /></AppFrame></RiAppProvider>
   </>;
 }

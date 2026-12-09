@@ -19,8 +19,10 @@
 .view-row select { border: 1px solid var(--view-line); border-radius: 6px; background: var(--view-field); color: var(--view-fg); font-size: 12px; padding: 5px 6px; }
 
 /* CRM's own screens draw with the styles carried over from Ri (src/crm/view/kit/styles.ts and view/styles.ts). */
-.crm-top { display: flex; justify-content: flex-end; gap: 16px; padding: 8px 16px 0; font-size: 12px; }
-.crm-top a { color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+/* Open in browser (the kit's button) and Settings (a link) look and line up the same. */
+.crm-top { display: flex; justify-content: flex-end; align-items: center; gap: 16px; padding: 8px 16px 0; }
+.crm-top .crm-top__link { background: none; border: 0; padding: 0; font: inherit; font-size: 12px; font-weight: 500; line-height: 20px; color: var(--muted); text-decoration: none; cursor: pointer; }
+.crm-top .crm-top__link:hover, .crm-top .crm-top__link:focus-visible { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
 .crm-card .view-row-body strong { font-family: inherit; font-size: 14px; font-weight: 600; }
 .crm-card dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; font-size: 12px; }
 .crm-card dt { color: var(--view-muted); }

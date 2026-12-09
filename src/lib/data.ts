@@ -306,7 +306,7 @@ export type BlobStore = ReturnType<typeof createBlobStore>;
 
 /** A short reason safe for logs and the Sources screen: no addresses, tokens or URLs. */
 export function redact(error: unknown): string {
-  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "The step failed";
+  const raw = plainError(error instanceof Error ? error.message : typeof error === "string" ? error : "The step failed");
   return raw
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[address]")
     .replace(/https?:\/\/\S+/g, "[link]")
@@ -314,6 +314,21 @@ export function redact(error: unknown): string {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 300);
+}
+/**
+ * A validation error's own message is its issues as JSON (Zod), which a person reading
+ * Sources can't use, and a stored one may be cut short mid-JSON. Say where in a sentence
+ * instead. Any other message comes back unchanged.
+ */
+export function plainError(message: string): string {
+  const text = message.trim();
+  if (!/^\[\s*\{/.test(text)) return message;
+  const issues = [...text.matchAll(/"message":\s*"((?:[^"\\]|\\.)*)",\s*"path":\s*\[([^\]]*)\]/g)].map(([, what, path]) => {
+    const where = path.split(",").map((part) => part.trim().replace(/^"|"$/g, "")).filter(Boolean).join(".");
+    return where ? `${where}: ${what}` : what;
+  });
+  const shown = issues.slice(0, 2).join("; ") + (issues.length > 2 ? `; ${issues.length - 2} more` : "");
+  return shown ? `Ri couldn't read what the account sent back (${shown})` : "Ri couldn't read what the account sent back";
 }
 /** Bound text for storage or a model, cutting at a word boundary. */
 export function boundText(text: string, max: number): { text: string; truncated: boolean } {

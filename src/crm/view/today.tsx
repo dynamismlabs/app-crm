@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Button, ButtonRow, EmptyState, SegmentedControl, SplitView, StatusLabel, useAppLayout, useQuery, useRiApp } from './kit/index.js';
 import type { Commitment, Coverage, Fact, TaskLink } from '../schemas.js';
-import { dateLabel, dayLabel, meetingLabel } from './format.js';
+import { dateLabel, dayLabel, meetingLabel, todayLocal, zone } from './format.js';
+import { localDate } from '../../lib/time.js';
 import { CommitmentRow, FactRow, PersonWorkspace } from './person.js';
 import { birthdaySoon, birthdayText } from './personal.js';
 import { CoverageFooter, Failure, Loading, NameLink, TaskStatus, useCrm } from './shared.js';
@@ -46,10 +47,14 @@ export function TodayView() {
       </button>
     </li>
   ) : null;
+  // The week ahead starts now, so with today's meetings over it opens on a later day. Say so.
+  const noneLeftToday = data.meetings.length > 0 && localDate(data.meetings[0]!.at, zone) !== todayLocal();
   const list = (
     <nav className="pe-today-list" aria-label="Today">
+      <p className="pe-today-intro">Your week with people: who you're meeting, what you owe and who to get back to. Choose someone for their briefing, timeline and notes.</p>
       <section className="pe-today-group">
-        <h2>Coming up{data.meetings.length > 0 && <span>{data.meetings.length}</span>}</h2>
+        <h2>Meetings this week{data.meetings.length > 0 && <span>{data.meetings.length}</span>}</h2>
+        {noneLeftToday && <p className="pe-today-empty">No more meetings today.</p>}
         {data.meetings.length ? <ul>{data.meetings.flatMap((meeting) => meeting.people.slice(0, 1).map((person) => item(meeting.id, person.id, meetingLabel(meeting.at), meeting.people.length > 1 ? `${person.name} and ${meeting.people.length - 1} more` : person.name, meeting.title, meeting.declined ? <span className="pe-small">You declined</span> : undefined)))}</ul>
           : <p className="pe-today-empty">No meetings in the next seven days.</p>}
       </section>

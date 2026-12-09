@@ -25,7 +25,11 @@ export interface FakeOptions {
   failCreateTaskOnce?: boolean;
   /** The next Calendar sync with a token fails once: 410 as Google answers an expired token, 404 for a calendar that's missing. */
   failSyncOnce?: 404 | 410;
+  /** Messages Ri can't read, failing as Ri 0.1.5 did on a long Gmail attachment id: its Zod issues as JSON. */
+  unreadable?: Set<string>;
 }
+/** Ri's message for a Gmail attachment id past its old 256-character bound, as CRM stored it (cut at 300 characters). */
+export const UNREADABLE_JSON = '[ { "code": "too_big", "maximum": 256, "type": "string", "inclusive": true, "exact": false, "message": "String must contain at most 256 character(s)", "path": [ "payload", "parts", 1, "body", "attachmentId" ] }, { "code": "too_big", "maximum": 256, "type": "string", "inclusive": true, "exact": false, "message": "Str';
 export function fakeHost(accounts: Record<string, FakeAccount>, options: FakeOptions = {}) {
   const calls: { name: string; input: Record<string, unknown>; account?: string }[] = [];
   const tasks = options.tasks ?? new Map();
@@ -66,6 +70,7 @@ export function fakeHost(accounts: Record<string, FakeAccount>, options: FakeOpt
       }
       case 'gmail.read_message': {
         if (options.failReadOnce === args.messageId && !readFailed) { readFailed = true; throw new AppError('timeout', 'The provider timed out'); }
+        if (options.unreadable?.has(String(args.messageId))) throw new AppError('app_failed', UNREADABLE_JSON);
         const mail = box!.mail.find((item) => item.id === args.messageId);
         if (!mail) throw new AppError('not_found', 'gone', 404);
         return gmailRaw(mail);

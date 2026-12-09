@@ -12,7 +12,7 @@
 import { z } from "zod/v3";
 import { AppError } from "./contract.js";
 import type { AppInvocation } from "./contract.js";
-import { nowIso, sha256, type SqlDatabase } from "./data.js";
+import { nowIso, redact, sha256, type SqlDatabase } from "./data.js";
 
 type Capable = Pick<AppInvocation, "capability" | "signal">;
 
@@ -329,8 +329,16 @@ export const mailCheckpointSchema = z.object({
   lane: z.enum(["history", "backfill"]),
   rescans: z.number().int().min(0),
   lastSuccessAt: z.string().nullable(),
+  /** Messages Ri couldn't read, set aside so the rest keep coming. Tried again with backoff. */
+  unreadable: z.array(z.object({ id: z.string().max(512), threadId: z.string().max(512), at: z.string(), reason: z.string().max(300), tries: z.number().int().min(1) }).strict()).max(200).default([]),
 }).strict();
 export type MailCheckpoint = z.infer<typeof mailCheckpointSchema>;
+/** At most this many unreadable messages are set aside. Past it, something is wrong for every message, so the step fails and says why. */
+export const UNREADABLE_LIMIT = 200;
+/** An unreadable message is tried again after an hour, then two, four and so on, at most a day apart. */
+export function unreadableDue(entry: { at: string; tries: number }, now: Date) {
+  return now.getTime() - Date.parse(entry.at) >= Math.min(24, 2 ** (entry.tries - 1)) * 3_600_000;
+}
 export interface MailStepResult {
   checkpoint: MailCheckpoint;
   /** More work is ready now: an unfinished page, backfill or history page. */
@@ -339,6 +347,10 @@ export interface MailStepResult {
   read: number;
   skipped: number;
   removed: number;
+  /** Messages Ri couldn't read in this step, set aside to try again later. */
+  unreadable: number;
+  /** Set-aside messages read this time. */
+  recovered: number;
   /** The step stopped at a record boundary because of the body or time budget. */
   yielded: boolean;
 }
@@ -374,7 +386,7 @@ function windowStartFor(days: number, now: Date) {
   return new Date(now.getTime() - days * 864e5).toISOString();
 }
 export function newMailCheckpoint(windowDays: number, now = new Date()): MailCheckpoint {
-  return { version: 1, emailAddress: null, windowDays, windowStart: windowStartFor(windowDays, now), backfill: { pageToken: null, pages: 0, complete: false, completedAt: null, oldestAt: null }, history: { historyId: null, pageToken: null, checkedAt: null }, lane: "backfill", rescans: 0, lastSuccessAt: null };
+  return { version: 1, emailAddress: null, windowDays, windowStart: windowStartFor(windowDays, now), backfill: { pageToken: null, pages: 0, complete: false, completedAt: null, oldestAt: null }, history: { historyId: null, pageToken: null, checkedAt: null }, lane: "backfill", rescans: 0, lastSuccessAt: null, unreadable: [] };
 }
 /** Widen or narrow the window. A wider window resumes backfill for the older range only. */
 export function changeMailWindow(checkpoint: MailCheckpoint, windowDays: number, now = new Date()): MailCheckpoint {
@@ -416,7 +428,7 @@ export async function gmailSyncStep(options: MailSyncOptions): Promise<MailStepR
   const target = { binding: options.binding, account: options.account };
   const call = <T>(name: string, input: unknown, schema: z.ZodType<T>) => options.invocation.capability(name, input, target).then((value) => schema.parse(value));
   let checkpoint = options.checkpoint ? mailCheckpointSchema.parse(options.checkpoint) : newMailCheckpoint(options.windowDays, now());
-  const result = { read: 0, skipped: 0, removed: 0, yielded: false };
+  const result = { read: 0, skipped: 0, removed: 0, unreadable: 0, recovered: 0, yielded: false };
   const budgetLeft = () => !options.invocation.signal.aborted && Date.now() < options.deadline;
 
   // Capture the mailbox position before scanning, so mail that arrives during the scan is caught by history.
@@ -440,27 +452,59 @@ export async function gmailSyncStep(options: MailSyncOptions): Promise<MailStepR
       throw error;
     }
   };
-  const process = async (id: string, threadId: string, mode: "full" | "headers") => {
-    if (options.seen(id)) return true;
-    if (mode === "headers" && options.relevant) {
-      if (metadata >= maxMetadata) return false;
-      metadata++;
-      const raw = await read("gmail.get_message", { messageId: id, format: "metadata" });
-      if (raw === null) return gone(id, threadId);
-      const headers = parseMetadata(raw);
-      if (!options.relevant(headers)) { options.skip(id, threadId); result.skipped++; return true; }
-    }
-    if (bodies >= maxBodies || !budgetLeft()) return false;
-    bodies++;
-    const raw = await read("gmail.read_message", { messageId: id });
-    if (raw === null) return gone(id, threadId);
-    const message = parseGmailMessage(raw);
-    await options.ingest(message);
-    result.read++;
-    if (!checkpoint.backfill.oldestAt || message.receivedAt < checkpoint.backfill.oldestAt)
-      checkpoint = { ...checkpoint, backfill: { ...checkpoint.backfill, oldestAt: message.receivedAt } };
+  // One message Ri can't read, or CRM can't parse, must not hold up the whole account: set it
+  // aside and keep going. Not being allowed, Ri being busy or an approval stays a step failure,
+  // because those hold for every message. Set-aside messages are tried again with backoff.
+  const setAside = (id: string, threadId: string, error: unknown) => {
+    const code = error instanceof AppError ? error.code : null;
+    if (code !== null && code !== "app_failed" && code !== "invalid_input") throw error;
+    const prior = checkpoint.unreadable.find((entry) => entry.id === id);
+    if (!prior && checkpoint.unreadable.length >= UNREADABLE_LIMIT) throw error;
+    const entry = { id, threadId, at: now().toISOString(), reason: redact(error), tries: (prior?.tries ?? 0) + 1 };
+    checkpoint = { ...checkpoint, unreadable: [...checkpoint.unreadable.filter((item) => item.id !== id), entry] };
+    if (!prior) result.unreadable++;
     return true;
   };
+  const setAsideIds = () => new Set(checkpoint.unreadable.map((entry) => entry.id));
+  let waiting = setAsideIds();
+  const process = async (id: string, threadId: string, mode: "full" | "headers", again = false) => {
+    if (options.seen(id) || (!again && waiting.has(id))) return true;
+    try {
+      if (mode === "headers" && options.relevant) {
+        if (metadata >= maxMetadata) return false;
+        metadata++;
+        const raw = await read("gmail.get_message", { messageId: id, format: "metadata" });
+        if (raw === null) return gone(id, threadId);
+        const headers = parseMetadata(raw);
+        if (!options.relevant(headers)) { options.skip(id, threadId); result.skipped++; return true; }
+      }
+      if (bodies >= maxBodies || !budgetLeft()) return false;
+      bodies++;
+      const raw = await read("gmail.read_message", { messageId: id });
+      if (raw === null) return gone(id, threadId);
+      const message = parseGmailMessage(raw);
+      await options.ingest(message);
+      result.read++;
+      if (!checkpoint.backfill.oldestAt || message.receivedAt < checkpoint.backfill.oldestAt)
+        checkpoint = { ...checkpoint, backfill: { ...checkpoint.backfill, oldestAt: message.receivedAt } };
+      return true;
+    } catch (error) {
+      return setAside(id, threadId, error);
+    }
+  };
+
+  // Set-aside messages that are due go first, a few per step, so a fixed cause clears them.
+  for (const entry of checkpoint.unreadable.filter((item) => unreadableDue(item, now())).slice(0, 3)) {
+    const before = checkpoint.unreadable.find((item) => item.id === entry.id);
+    if (!(await process(entry.id, entry.threadId, "headers", true))) break;
+    const after = checkpoint.unreadable.find((item) => item.id === entry.id);
+    if (after === before) {
+      // Read, left out or gone: no longer waiting.
+      checkpoint = { ...checkpoint, unreadable: checkpoint.unreadable.filter((item) => item.id !== entry.id) };
+      result.recovered++;
+    }
+  }
+  waiting = setAsideIds();
 
   if (lane === "history") {
     let page: z.infer<typeof historyResult>;
@@ -475,7 +519,7 @@ export async function gmailSyncStep(options: MailSyncOptions): Promise<MailStepR
       if ((error as AppError)?.code === "not_found") {
         // History expired: rescan the configured window from a fresh checkpoint.
         const fresh = newMailCheckpoint(checkpoint.windowDays, now());
-        return { checkpoint: { ...fresh, emailAddress: checkpoint.emailAddress, rescans: checkpoint.rescans + 1, lastSuccessAt: checkpoint.lastSuccessAt }, more: true, lane, ...result };
+        return { checkpoint: { ...fresh, emailAddress: checkpoint.emailAddress, rescans: checkpoint.rescans + 1, lastSuccessAt: checkpoint.lastSuccessAt, unreadable: checkpoint.unreadable }, more: true, lane, ...result };
       }
       throw error;
     }

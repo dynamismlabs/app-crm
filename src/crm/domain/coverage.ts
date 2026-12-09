@@ -11,7 +11,8 @@ export class Labels {
   constructor(ctx: Ctx) {
     for (const account of ctx.accounts.list()) {
       const key = `account:${account.account}`;
-      if (!this.map.has(key) || account.kind === 'mail') this.map.set(key, account.label ?? (account.kind === 'mail' ? 'Gmail account' : 'Google Calendar'));
+      // Until the first update names an account, it goes by the name Ri gave it.
+      if (!this.map.has(key) || account.kind === 'mail') this.map.set(key, account.label ?? account.account);
     }
     for (const row of ctx.db.all<{ source_key: string; label: string }>('SELECT source_key, label FROM collections')) this.map.set(row.source_key, row.label);
     for (const row of ctx.db.all<{ source_key: string; label: string }>('SELECT source_key, label FROM imports ORDER BY created_at DESC LIMIT 500')) this.map.set(row.source_key, row.label);

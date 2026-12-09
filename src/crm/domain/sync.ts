@@ -48,7 +48,7 @@ function kindFor(binding: string): 'mail' | 'calendar' | null {
 
 /** When what Ri lends CRM (its tools, and the accounts behind them) last changed. Set by the hub refresh. */
 export const LEND_CHANGED_KEY = 'hub.lendChangedAt';
-/** How often an account Ri refused is tried again when nothing CRM can see has changed. */
+/** How often a stopped account is tried again when nothing CRM can see has changed. */
 export const REFUSED_RECHECK_MS = 30 * 60_000;
 
 /**
@@ -56,6 +56,8 @@ export const REFUSED_RECHECK_MS = 30 * 60_000;
  * stops its job rather than retrying on the usual backoff. It runs again once what Ri lends
  * has changed since, which covers a newly ticked tool and the link to Ri coming back. A
  * sign-in renewed inside Ri looks the same from here, so it also runs every half hour.
+ * An account that stopped on errors (eight failed tries in a row) gets the same half-hourly
+ * try, so a cause fixed outside CRM, such as an updated Ri, never leaves it stopped for good.
  */
 function worthAnotherTry(ctx: Ctx, job: JobRecord) {
   const failedAt = Date.parse(job.updatedAt);
@@ -72,7 +74,7 @@ export function ensureJobs(ctx: Ctx, accounts: Access['accounts'], options: { au
     const source = accountSource(grant.account);
     const job = ctx.jobs.ensure(kind, source, { idempotent: true });
     if (setup.paused) { if (job.state !== 'paused') ctx.jobs.pause(source); }
-    else if (job.state === 'failed' && setup.status === 'reconnect' && worthAnotherTry(ctx, job)) ctx.jobs.retry(job.id);
+    else if (job.state === 'failed' && worthAnotherTry(ctx, job)) ctx.jobs.retry(job.id);
   }
   for (const row of ctx.db.all<{ kind: string; source_key: string }>("SELECT DISTINCT kind, source_key FROM work_items WHERE state = 'pending' AND kind IN ('extract','attribute','briefing') LIMIT 100")) {
     // Profiles share the briefing lane and its queue kind.
@@ -207,7 +209,7 @@ async function mailStep(ctx: Ctx, invocation: AppInvocation, account: string, ac
     scheduleUpcomingBriefings(ctx, scope);
     scheduleKeyProfiles(ctx, scope);
     touch(ctx, source);
-    const parts = [result.lane === 'profile' ? 'Found the mailbox position' : `Read ${result.read} message${result.read === 1 ? '' : 's'}`, result.skipped ? `left out ${result.skipped}` : '', result.removed ? `${result.removed} no longer available` : '', extracted ? `${extracted} queued for extraction` : ''].filter(Boolean);
+    const parts = [result.lane === 'profile' ? 'Found the mailbox position' : `Read ${result.read} message${result.read === 1 ? '' : 's'}`, result.skipped ? `left out ${result.skipped}` : '', result.removed ? `${result.removed} no longer available` : '', result.unreadable ? `set aside ${result.unreadable} Ri couldn't read` : '', extracted ? `${extracted} queued for extraction` : ''].filter(Boolean);
     return { more: result.more, summary: parts.join(', ') };
   });
 }

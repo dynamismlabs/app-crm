@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { Ctx } from '../src/crm/domain/context.js';
 import { call, hub, job, owner, setup, teardown, chat } from './helpers.js';
-import { fakeHost, mail, OWNER, OWNER_WORK, type FakeAccount } from './fakes.js';
+import { fakeHost, mail, OWNER, OWNER_WORK, UNREADABLE_JSON, type FakeAccount } from './fakes.js';
+import { plainError } from '../src/lib/data.js';
+import { gmailSyncStep, newMailCheckpoint, UNREADABLE_LIMIT, type MailCheckpoint } from '../src/lib/sources.js';
+import { AppError } from '../src/lib/contract.js';
 
 let ctx: Ctx | null = null;
 beforeEach(async () => { ctx = await setup({ now: new Date().toISOString(), realTime: true }); });
@@ -220,5 +223,94 @@ describe('bounded Gmail and Calendar sync', () => {
     expect(host.calls.every((item) => !item.account || item.account === 'personal')).toBe(true);
     expect(await names()).not.toContain('Jordan Bell');
     await expect(call('run_background_step', {}, chat('c-1', null))).rejects.toThrow(/unavailable/);
+  });
+});
+
+describe('a message Ri cannot read', () => {
+  const personalMail = async () => (await call('list_sources', {}, owner(['personal']))).accounts.find((item: { account: string; kind: string }) => item.account === 'personal' && item.kind === 'mail');
+  const checkpoint = () => JSON.parse(ctx!.db.get<{ checkpoint: string }>("SELECT checkpoint FROM app_source_accounts WHERE account = 'personal' AND kind = 'mail'")!.checkpoint) as MailCheckpoint;
+  const saveCheckpoint = (value: MailCheckpoint) => ctx!.db.run("UPDATE app_source_accounts SET checkpoint = ? WHERE account = 'personal' AND kind = 'mail'", JSON.stringify(value));
+  // The schedule's next mail step, now. Only mail is granted to the job, so it is always the mail step.
+  const mailStepNow = async (capability: Parameters<typeof job>[1]) => {
+    ctx!.db.run("UPDATE app_jobs SET next_eligible_at = ? WHERE kind = 'mail'", new Date(Date.now() - 1000).toISOString());
+    const result = await call('run_background_step', {}, job([{ account: 'personal' }], capability));
+    expect(result.ran?.kind).toBe('mail');
+    return result;
+  };
+
+  it('is set aside, and the rest of the account keeps updating', async () => {
+    // Ri 0.1.5 refused messages with a long attachment id. Every account stopped at its first one.
+    const host = fakeHost(world(), { unreadable: new Set(['p2', 'p4']), pageSize: 2 });
+    await drain(job([{ account: 'personal' }], host.capability));
+    const account = await personalMail();
+    expect(account.status).toBe('ready');
+    expect(account.lastError).toBeNull();
+    expect(account.setAside).toEqual({ count: 2, reason: "Ri couldn't read what the account sent back (payload.parts.1.body.attachmentId: String must contain at most 256 character(s))" });
+    expect(await names()).toContain('Maya Chen');
+    expect(ctx!.db.get("SELECT 1 FROM interactions WHERE external_id = 'p2'")).toBeUndefined();
+  });
+
+  it('is read once Ri can read it, an hour later', async () => {
+    const unreadable = new Set(['p2']);
+    const host = fakeHost(world(), { unreadable });
+    await drain(job([{ account: 'personal' }], host.capability));
+    expect((await personalMail()).setAside.count).toBe(1);
+    // Not yet due: tried again after an hour.
+    await mailStepNow(host.capability);
+    expect(host.calls.filter((item) => item.name === 'gmail.read_message' && item.input.messageId === 'p2')).toHaveLength(1);
+    unreadable.clear();
+    const value = checkpoint();
+    saveCheckpoint({ ...value, unreadable: value.unreadable.map((entry) => ({ ...entry, at: new Date(Date.now() - 61 * 60_000).toISOString() })) });
+    await mailStepNow(host.capability);
+    expect((await personalMail()).setAside).toEqual({ count: 0, reason: null });
+    expect(ctx!.db.get("SELECT 1 FROM interactions WHERE external_id = 'p2'")).toBeTruthy();
+  });
+
+  it('an account that stopped after failing again and again is tried again on its own', async () => {
+    const host = fakeHost(world());
+    const scheduled = job([{ account: 'personal' }], host.capability);
+    await drain(scheduled);
+    // Eight failed tries in a row stop a job. Before, only an account Ri refused was ever tried again.
+    const earlier = new Date(Date.now() - 31 * 60_000).toISOString();
+    ctx!.db.run("UPDATE app_jobs SET state = 'failed', attempts = 8, updated_at = ?, last_error = ? WHERE kind = 'mail'", earlier, UNREADABLE_JSON);
+    ctx!.db.run("UPDATE app_source_accounts SET status = 'error', last_error = ? WHERE kind = 'mail'", UNREADABLE_JSON);
+    // What was stored before reads as a sentence, not as JSON cut short.
+    expect((await personalMail()).lastError).toBe("Ri couldn't read what the account sent back (payload.parts.1.body.attachmentId: String must contain at most 256 character(s))");
+    await call('run_background_step', {}, scheduled);
+    const account = await personalMail();
+    expect(account.status).toBe('ready');
+    expect(account.lastError).toBeNull();
+  });
+
+  it('past the limit, every message failing stops the step and says why', async () => {
+    const full: MailCheckpoint = {
+      ...newMailCheckpoint(90), lane: 'history', history: { historyId: '100', pageToken: null, checkedAt: null },
+      unreadable: Array.from({ length: UNREADABLE_LIMIT }, (_, index) => ({ id: `old-${index}`, threadId: `old-${index}`, at: new Date().toISOString(), reason: 'unreadable', tries: 1 })),
+    };
+    const capability = async (name: string) => {
+      if (name === 'gmail.search_messages') return { messages: [{ id: 'new', threadId: 'new' }] };
+      throw new AppError('app_failed', UNREADABLE_JSON);
+    };
+    await expect(gmailSyncStep({
+      invocation: { capability, signal: new AbortController().signal } as never, account: 'personal', binding: 'mail', checkpoint: full, windowDays: 90, query: 'in:sent', deadline: Date.now() + 10_000,
+      seen: () => false, ingest: () => {}, skip: () => {}, removed: () => {},
+    })).rejects.toThrow(/too_big/);
+  });
+
+  it('a step that is not allowed, or Ri being busy, still fails the step rather than setting the message aside', async () => {
+    for (const code of ['forbidden', 'busy'] as const) {
+      const capability = async (name: string) => {
+        if (name === 'gmail.search_messages') return { messages: [{ id: 'm1', threadId: 'm1' }] };
+        throw new AppError(code, 'No');
+      };
+      await expect(gmailSyncStep({
+        invocation: { capability, signal: new AbortController().signal } as never, account: 'personal', binding: 'mail', checkpoint: { ...newMailCheckpoint(90), lane: 'history', history: { historyId: '100', pageToken: null, checkedAt: null } }, windowDays: 90, query: 'in:sent', deadline: Date.now() + 10_000,
+        seen: () => false, ingest: () => {}, skip: () => {}, removed: () => {},
+      })).rejects.toMatchObject({ code });
+    }
+  });
+
+  it('a stored error that is not JSON is left as it was', () => {
+    expect(plainError('Reconnect this account in Ri to resume updates')).toBe('Reconnect this account in Ri to resume updates');
   });
 });

@@ -279,6 +279,20 @@ The service definition: through `ff47742` only `serve --install` wrote the launc
 
 ## Evidence
 
+December 9, 2026, core 0.2.16 (CRM `v0.2.5`):
+- **One message Ri can't read no longer stops an account.**
+  - Before: Ri 0.1.5 refused any Gmail message with an attachment id over 256 characters (fixed in dynamismlabs/ri#147). CRM's step failed on it, and the retry read the same message again. After eight tries the job stopped for good. Every mail account stopped on the first batch after finding its mailbox position, so none was read after Dec 6.
+  - Now a message that fails with `app_failed` or `invalid_input`, or that CRM can't parse, is set aside in the mail checkpoint (`unreadable`) and the step moves on. Set-aside messages are tried again after 1, 2, 4… hours, at most a day apart, a few per step.
+  - Not being allowed, Ri being busy, a timeout or an approval still fail the step, because those hold for every message. Past 200 set-aside messages the step fails too and says why, since something is then wrong for every message.
+  - Sources says how many were set aside and the latest reason.
+- **A stopped account is tried again on its own.** Before: only an account Ri refused was ever tried again (0.2.4). Now any account job stopped after eight failures gets a try every 30 minutes, so a cause fixed outside CRM, such as an updated Ri, never leaves it stopped.
+- **Errors read as sentences.** A Zod error stored as JSON (cut at 300 characters) now shows as "Ri couldn't read what the account sent back (payload.parts.1.body.attachmentId: String must contain at most 256 character(s))".
+- **Smaller fixes:**
+  - Until its first update names it, an account goes by Ri's name for it, not "Gmail account".
+  - Inside a host, "Open in browser" and "Settings" share one style and line.
+  - Today says what it's for. Its first section is "Meetings this week", and it says "No more meetings today" when the next meeting is on a later day.
+- **Tests:** `test/sync.test.ts`, "a message Ri cannot read". Each test fails without its part of the change. `pnpm typecheck`, `pnpm test` (161) and `pnpm test:host` (5) pass. Not run: Ri itself.
+
 December 7, 2026, core 0.2.16 (CRM `v0.2.4`):
 - **Refused accounts now recover.**
   - Before: once Ri refused an account (a tool CRM needs left unticked, or access revoked), its sync job stopped for good. Ticking the tool or reconnecting in Ri changed nothing, though the banner said updates would resume.

@@ -1,5 +1,5 @@
 import { AppError } from '../../lib/contract.js';
-import { accountSource } from '../../lib/data.js';
+import { accountSource, plainError } from '../../lib/data.js';
 import type { AppInvocation } from '../../lib/contract.js';
 import { calendarCoverage, changeMailWindow, mailCoverage, type CalendarCheckpoint, type MailCheckpoint } from '../../lib/sources.js';
 import { iso, newId, type Ctx } from './context.js';
@@ -89,14 +89,18 @@ export function listSources(ctx: Ctx, access: Access | null) {
     })();
     const pending = Number(ctx.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM work_items WHERE source_key = ? AND state = 'pending'", source)?.count ?? 0);
     const failed = Number(ctx.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM work_items WHERE source_key = ? AND state = 'failed'", source)?.count ?? 0) + (job?.state === 'failed' ? 1 : 0);
+    // Messages Ri couldn't read, set aside while the rest of the account keeps updating.
+    const unreadable = account.kind === 'mail' ? ((account.checkpoint as Partial<MailCheckpoint> | null)?.unreadable ?? []) : [];
+    const latest = [...unreadable].sort((a, b) => b.at.localeCompare(a.at))[0];
     accounts.push({
       account: account.account, source, kind: account.kind, label: account.label ?? labels.of(source),
       granted: !!grant, automatic: !!grant?.automatic,
       status: !grant ? 'disconnected' : account.status, coverage: { from: coverage.from, to: coverage.to, partial: coverage.partial },
       historyDays: account.historyDays, calendars: account.calendars, paused: account.paused,
       lastSuccessAt: account.lastSuccessAt, pending: pending + (job?.state === 'pending' && account.status === 'importing' ? 1 : 0), failed,
-      lastError: account.lastError ?? job?.lastError ?? null,
+      lastError: (() => { const error = account.lastError ?? job?.lastError ?? null; return error === null ? null : plainError(error).slice(0, 300); })(),
       records: Number(ctx.db.get<{ count: number }>('SELECT COUNT(*) AS count FROM interactions WHERE source_key = ?', source)?.count ?? 0),
+      setAside: { count: unreadable.length, reason: latest ? plainError(latest.reason).slice(0, 300) : null },
     });
   }
   const imports = ctx.db.all<{ id: string; source_key: string; label: string; format: string; file_name: string; counts: string; created_at: string }>('SELECT * FROM imports ORDER BY created_at DESC LIMIT 50')

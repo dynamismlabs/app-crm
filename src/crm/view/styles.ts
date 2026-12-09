@@ -219,6 +219,7 @@ export const crmCss = `
 .pe-today-item__what { grid-column: 1 / -1; font-size: 0.75rem; color: var(--ri-muted); }
 .pe-today-item__extra { grid-column: 1 / -1; font-size: 0.75rem; }
 .pe-today-empty { padding: 0.25rem 0; color: var(--ri-muted); font-size: 0.75rem; }
+.pe-today-intro { margin: 0; color: var(--ri-muted); font-size: 0.75rem; line-height: 1.45; }
 .pe-lead { margin: 0; font-size: 0.875rem; color: var(--ri-muted); }
 .pe-anchor { scroll-margin-top: 1rem; }
 .pe-welcome { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; grid-template-columns: repeat(3, minmax(0, 1fr)); }
