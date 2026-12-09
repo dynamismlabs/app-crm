@@ -1,10 +1,10 @@
 import { AppError } from '../../lib/contract.js';
 import { boundText, decodeCursor, encodeCursor, type AccessScope } from '../../lib/data.js';
-import { emailDomain, isPersonalMailDomain, occurrenceKey, withoutQuotedReply, type CalendarEvent, type MailMessage } from '../../lib/sources.js';
+import { HEADERS_ONLY, emailDomain, isPersonalMailDomain, occurrenceKey, withoutQuotedReply, type CalendarEvent, type MailMessage } from '../../lib/sources.js';
 import { z } from 'zod/v3';
 import { iso, newId, type Ctx, type Param } from './context.js';
 import { Labels } from './coverage.js';
-import { ensureKey, observe, type IdentityKey } from './identity.js';
+import { ensureKey, findKey, observe, type IdentityKey } from './identity.js';
 import { createPersonForKey, getPersonRow, refreshPerson } from './people.js';
 import { refreshOrganization } from './organizations.js';
 import { observeAffiliation } from './affiliations.js';
@@ -59,12 +59,21 @@ function repliesToOwner(ctx: Ctx, sourceKey: string, ids: string[]): boolean {
  * replies may create people. Bulk, list and no-reply mail is left out before
  * any AI and only counted. Shared inboxes never become a person. A user's
  * exclusion, inclusion or suppression always wins.
+ *
+ * Older mail (`older`) was read from its headers alone: no text is stored and
+ * nothing is extracted. Mail received from someone who isn't already a person,
+ * and isn't answering the owner, is left out rather than raised for review:
+ * years of strangers and newsletters would bury the review. A message read
+ * that way and later read in full has its text filled in.
  */
-export function ingestMail(ctx: Ctx, sourceKey: string, message: MailMessage, owner: ReadonlySet<string>): IngestResult {
+export function ingestMail(ctx: Ctx, sourceKey: string, message: MailMessage, owner: ReadonlySet<string>, options: { older?: boolean } = {}): IngestResult {
   const result: IngestResult = { interactionId: null, persons: new Set(), organizations: new Set(), outcome: 'skipped', extract: false };
   if (message.draft || message.discarded) return { ...result, reason: 'draft or discarded' };
-  const existing = ctx.db.get<{ id: string }>('SELECT id FROM interactions WHERE source_key = ? AND external_id = ?', sourceKey, message.id);
-  if (existing) return { ...result, interactionId: existing.id, outcome: 'kept', reason: 'already stored' };
+  const existing = ctx.db.get<{ id: string; digest: string | null; evidence_id: string | null }>('SELECT id, digest, evidence_id FROM interactions WHERE source_key = ? AND external_id = ?', sourceKey, message.id);
+  if (existing) {
+    if (!options.older && existing.digest?.startsWith(HEADERS_ONLY) && !message.digest.startsWith(HEADERS_ONLY)) return fillInMail(ctx, sourceKey, message, existing);
+    return { ...result, interactionId: existing.id, outcome: 'kept', reason: 'already stored' };
+  }
   const isOwner = (address: string) => owner.has(address.toLowerCase()) || owner.has(address);
   const sent = message.sent || (!!message.from && isOwner(message.from.normalized));
   const from = message.from;
@@ -74,6 +83,13 @@ export function ingestMail(ctx: Ctx, sourceKey: string, message: MailMessage, ow
     if (message.bulkReasons.length && decision !== 'included') {
       noteAutoExclusion(ctx, from.normalized, message.bulkReasons.join(', '), sourceKey);
       return { ...result, reason: 'bulk' };
+    }
+    if (options.older && decision !== 'included') {
+      const key = findKey(ctx, 'email', from.normalized);
+      const known = (key?.ownerKind === 'person' && !key.shared)
+        || repliesToOwner(ctx, sourceKey, [message.inReplyTo, ...message.references].filter((value): value is string => !!value))
+        || (!!key && ownerSentTo(ctx, sourceKey, message.threadId, key.id));
+      if (!known) return { ...result, reason: 'older mail from someone you never wrote to' };
     }
   }
   const external = [
@@ -114,7 +130,7 @@ export function ingestMail(ctx: Ctx, sourceKey: string, message: MailMessage, ow
       if (sent && recipientCount <= SMALL_SEND) personId = createPersonForKey(ctx, key.id, 'sent_mail');
       else if (confirmedReply) personId = createPersonForKey(ctx, key.id, 'reply');
       else if (item.role === 'from' && ownerAddressed && senderDecision(ctx, key.normalized) === 'included') personId = createPersonForKey(ctx, key.id, 'incoming');
-      else if (item.role === 'from' && ownerAddressed)
+      else if (item.role === 'from' && ownerAddressed && !options.older)
         propose(ctx, { kind: 'sender', leftId: key.id, keyId: key.id, reason: 'incoming_only', sourceKey, evidence: { summary: `${item.address.address} wrote to you but you have not replied in the indexed history. Include them as a person, or keep them out.`, evidenceIds: [evidenceId] } });
       if (personId) {
         result.persons.add(personId);
@@ -128,31 +144,51 @@ export function ingestMail(ctx: Ctx, sourceKey: string, message: MailMessage, ow
     );
     if (personId) result.persons.add(personId);
   }
-  // A known sender's signature can propose an alias or an affiliation. Proposals only.
-  if (!sent && from) {
-    const key = ensureKey(ctx, 'email', from.address);
-    const personId = key?.ownerKind === 'person' ? key.ownerId : null;
-    if (key && personId) {
-      const found = parseSignature(body, { name: from.name, address: from.address });
-      if (found) {
-        for (const email of found.emails) {
-          const alias = ensureKey(ctx, 'email', email);
-          if (!alias || alias.shared || alias.ownerId === personId) continue;
-          if (alias.ownerKind === 'person' && alias.ownerId) propose(ctx, { kind: 'person', leftId: alias.ownerId, rightId: personId, reason: 'signature_alias', sourceKey, evidence: { summary: `${from.address} lists ${email} in a signature, and ${email} belongs to another record.`, evidenceIds: [evidenceId], passage: found.passage, shared: [email] } });
-          else propose(ctx, { kind: 'alias', leftId: personId, keyId: alias.id, reason: 'signature_alias', sourceKey, evidence: { summary: `A signature from ${from.address} lists ${email}. Add it as another address for this person?`, evidenceIds: [evidenceId], passage: found.passage } });
-        }
-        if (found.role && found.company)
-          suggestFact(ctx, { subjectKind: 'person', subjectId: personId, field: 'affiliation', value: `${found.role} at ${found.company}`, detail: { role: found.role, organization: found.company }, evidenceId, sourceKey, sourceRevision: message.digest, passage: found.passage, observedAt: message.receivedAt, origin: 'signature', extractionVersion: SIGNATURE_VERSION, anchor: `email:${from.normalized}` });
-      }
-    }
-  }
+  if (!sent && from && body) signatureProposals(ctx, sourceKey, message, body, evidenceId);
   result.interactionId = id;
   result.outcome = 'kept';
-  result.extract = !message.bulkReasons.length && participants.some((item) => {
-    const owned = ctx.db.get<{ person_id: string | null }>('SELECT person_id FROM interaction_participants WHERE interaction_id = ? AND key_id = (SELECT id FROM identity_keys WHERE kind = \'email\' AND normalized = ?)', id, item.address.normalized);
-    return !!owned?.person_id;
-  });
+  result.extract = !options.older && worthExtracting(ctx, id, message);
   return result;
+}
+
+/** A known sender's signature can propose an alias or an affiliation. Proposals only. */
+function signatureProposals(ctx: Ctx, sourceKey: string, message: MailMessage, body: string, evidenceId: string) {
+  const from = message.from!;
+  const key = ensureKey(ctx, 'email', from.address);
+  const personId = key?.ownerKind === 'person' ? key.ownerId : null;
+  if (!key || !personId) return;
+  const found = parseSignature(body, { name: from.name, address: from.address });
+  if (!found) return;
+  for (const email of found.emails) {
+    const alias = ensureKey(ctx, 'email', email);
+    if (!alias || alias.shared || alias.ownerId === personId) continue;
+    if (alias.ownerKind === 'person' && alias.ownerId) propose(ctx, { kind: 'person', leftId: alias.ownerId, rightId: personId, reason: 'signature_alias', sourceKey, evidence: { summary: `${from.address} lists ${email} in a signature, and ${email} belongs to another record.`, evidenceIds: [evidenceId], passage: found.passage, shared: [email] } });
+    else propose(ctx, { kind: 'alias', leftId: personId, keyId: alias.id, reason: 'signature_alias', sourceKey, evidence: { summary: `A signature from ${from.address} lists ${email}. Add it as another address for this person?`, evidenceIds: [evidenceId], passage: found.passage } });
+  }
+  if (found.role && found.company)
+    suggestFact(ctx, { subjectKind: 'person', subjectId: personId, field: 'affiliation', value: `${found.role} at ${found.company}`, detail: { role: found.role, organization: found.company }, evidenceId, sourceKey, sourceRevision: message.digest, passage: found.passage, observedAt: message.receivedAt, origin: 'signature', extractionVersion: SIGNATURE_VERSION, anchor: `email:${from.normalized}` });
+}
+
+/** Direct mail with at least one known person, never bulk: what extraction may read. */
+function worthExtracting(ctx: Ctx, interactionId: string, message: MailMessage) {
+  return !message.bulkReasons.length && !!ctx.db.get("SELECT 1 AS ok FROM interaction_participants WHERE interaction_id = ? AND person_id IS NOT NULL LIMIT 1", interactionId);
+}
+
+/**
+ * A message first read from its headers alone, now read in full because the window widened:
+ * store its text in the evidence it already has, then do what a full read does with text.
+ */
+function fillInMail(ctx: Ctx, sourceKey: string, message: MailMessage, existing: { id: string; evidence_id: string | null }): IngestResult {
+  const body = withoutQuotedReply(message.text);
+  const time = iso(ctx);
+  const stored = body ? boundText(body, 20000).text : null;
+  const evidenceId = existing.evidence_id ?? createEvidence(ctx, { sourceKey, interactionId: existing.id, kind: 'email', text: null, title: message.subject || '(no subject)', sourceDate: message.receivedAt, participants: [], link: `https://mail.google.com/mail/#all/${encodeURIComponent(message.id)}`, revision: message.digest });
+  ctx.db.run('UPDATE evidence SET blob_digest = ?, excerpt = ?, source_revision = ?, updated_at = ? WHERE id = ?',
+    stored ? ctx.blobs.put(stored).digest : null, stored ? boundText(stored.replace(/\s+/g, ' ').trim(), 600).text : null, message.digest, time, evidenceId);
+  ctx.db.run('UPDATE interactions SET evidence_id = ?, digest = ?, revision = revision + 1, updated_at = ? WHERE id = ?', evidenceId, message.digest, time, existing.id);
+  if (!message.sent && message.from && body) signatureProposals(ctx, sourceKey, message, body, evidenceId);
+  const persons = new Set(ctx.db.all<{ person_id: string }>('SELECT DISTINCT person_id FROM interaction_participants WHERE interaction_id = ? AND person_id IS NOT NULL', existing.id).map((row) => row.person_id));
+  return { interactionId: existing.id, persons, organizations: new Set(), outcome: 'kept', reason: 'filled in', extract: worthExtracting(ctx, existing.id, message) };
 }
 
 /** After a person appears: ask about same-name records and company domains, never decide. */

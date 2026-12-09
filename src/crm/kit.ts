@@ -51,7 +51,7 @@ function kitError(error: unknown): unknown {
  * every source (runtime.ts).
  */
 export const VIEW_ONLY = new Set([
-  'list_sources', 'configure_source', 'pause_source', 'delete_source_data', 'set_extraction', 'continue_import',
+  'list_sources', 'configure_source', 'pause_source', 'delete_source_data', 'set_extraction', 'set_ai_timing', 'run_ai_now', 'continue_import',
   'list_exclusions', 'save_exclusion', 'save_collection', 'preview_import', 'apply_import', 'export_records',
   'save_navigation', 'preview_company_attribution', 'apply_company_attribution', 'save_pipeline', 'save_pipeline_stages',
   'resolve_identity', 'merge_people', 'merge_organizations', 'undo_merge', 'delete_record',

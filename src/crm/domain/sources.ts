@@ -2,6 +2,7 @@ import { AppError } from '../../lib/contract.js';
 import { accountSource, plainError } from '../../lib/data.js';
 import type { AppInvocation } from '../../lib/contract.js';
 import { calendarCoverage, changeMailWindow, mailCoverage, type CalendarCheckpoint, type MailCheckpoint } from '../../lib/sources.js';
+import { aiTiming, aiWindow } from './ai.js';
 import { iso, newId, type Ctx } from './context.js';
 import { Labels, extractionSetting, type ExtractionSetting } from './coverage.js';
 import { cancelQueuedExtraction, enqueueBacklog } from './extraction.js';
@@ -10,7 +11,7 @@ import { refreshOrganization } from './organizations.js';
 import { refreshPerson } from './people.js';
 import { MANUAL, isAccountSource, isCollectionSource, isImportSource, touch } from './scope.js';
 import { removeSearchForSource } from './search.js';
-import { CALENDAR_FUTURE_DAYS, DEFAULT_HISTORY_DAYS, ensureAccountSetup, historyDefault } from './sync.js';
+import { CALENDAR_FUTURE_DAYS, DEFAULT_HISTORY_DAYS, ensureAccountSetup, historyDefault, olderHistory, setOlderHistory } from './sync.js';
 import { cleanName } from './text.js';
 import type { SourceShare } from '../schemas.js';
 
@@ -85,8 +86,13 @@ export function listSources(ctx: Ctx, access: Access | null) {
     const coverage = account.kind === 'mail' ? mailCoverage(account.checkpoint as MailCheckpoint | null) : (() => {
       const map = (account.checkpoint ?? {}) as Record<string, CalendarCheckpoint>;
       const parts = Object.values(map).map((checkpoint) => calendarCoverage(checkpoint));
-      return { from: parts.map((part) => part.from).filter(Boolean).sort()[0] ?? null, to: parts.map((part) => part.to).filter(Boolean).sort().at(-1) ?? null, partial: !parts.length || parts.some((part) => part.partial) };
+      const older = parts.map((part) => part.older!);
+      return {
+        from: parts.map((part) => part.from).filter(Boolean).sort()[0] ?? null, to: parts.map((part) => part.to).filter(Boolean).sort().at(-1) ?? null, partial: !parts.length || parts.some((part) => part.partial),
+        older: { started: older.some((item) => item.started), complete: !!older.length && older.every((item) => item.complete), from: older.map((item) => item.from).filter(Boolean).sort()[0] ?? null },
+      };
     })();
+    const older = coverage.older ?? { started: false, complete: false, from: null };
     const pending = Number(ctx.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM work_items WHERE source_key = ? AND state = 'pending'", source)?.count ?? 0);
     const failed = Number(ctx.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM work_items WHERE source_key = ? AND state = 'failed'", source)?.count ?? 0) + (job?.state === 'failed' ? 1 : 0);
     // Messages Ri couldn't read, set aside while the rest of the account keeps updating.
@@ -97,6 +103,7 @@ export function listSources(ctx: Ctx, access: Access | null) {
       granted: !!grant, automatic: !!grant?.automatic,
       status: !grant ? 'disconnected' : account.status, coverage: { from: coverage.from, to: coverage.to, partial: coverage.partial },
       historyDays: account.historyDays, calendars: account.calendars, paused: account.paused,
+      older: { on: olderHistory(ctx, account.account, account.kind), started: older.started, complete: older.complete, from: older.from },
       lastSuccessAt: account.lastSuccessAt, pending: pending + (job?.state === 'pending' && account.status === 'importing' ? 1 : 0), failed,
       lastError: (() => { const error = account.lastError ?? job?.lastError ?? null; return error === null ? null : plainError(error).slice(0, 300); })(),
       records: Number(ctx.db.get<{ count: number }>('SELECT COUNT(*) AS count FROM interactions WHERE source_key = ?', source)?.count ?? 0),
@@ -106,13 +113,14 @@ export function listSources(ctx: Ctx, access: Access | null) {
   const imports = ctx.db.all<{ id: string; source_key: string; label: string; format: string; file_name: string; counts: string; created_at: string }>('SELECT * FROM imports ORDER BY created_at DESC LIMIT 50')
     .map((row) => ({ id: row.id, source: row.source_key, label: row.label, format: row.format, fileName: row.file_name, counts: JSON.parse(row.counts), importedAt: row.created_at }));
   const extraction = extractionSetting(ctx);
+  const ai = aiWindow(ctx);
   const workCounts = (kind: string, state: string) => Number(ctx.db.get<{ count: number }>('SELECT COUNT(*) AS count FROM work_items WHERE kind = ? AND state = ?', kind, state)?.count ?? 0);
   const failedItems = ctx.db.all<{ id: string; kind: string; last_error: string | null; updated_at: string; source_key: string }>("SELECT id, kind, last_error, updated_at, source_key FROM work_items WHERE state = 'failed' ORDER BY updated_at DESC LIMIT 10")
     .map((row) => ({ id: row.id, kind: row.kind, reason: row.last_error ?? 'Failed', at: row.updated_at, source: labels.of(row.source_key) }));
   const excluded = exclusionCounts(ctx);
   return {
     accounts, imports,
-    extraction: { ...extraction, pending: workCounts('extract', 'pending'), failed: workCounts('extract', 'failed'), briefingsPending: workCounts('briefing', 'pending') },
+    extraction: { ...extraction, pending: workCounts('extract', 'pending'), failed: workCounts('extract', 'failed'), briefingsPending: workCounts('briefing', 'pending'), timing: aiTiming(ctx), window: { open: ai.open, reason: ai.reason, nightStarts: ai.nightStarts } },
     failedItems,
     exclusions: { bulk: excluded.auto, excluded: excluded.excluded, included: excluded.included, suppressed: excluded.suppressed },
     largeEvents: Number(ctx.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM interactions WHERE excluded_reason = 'large_event' AND included = 0")?.count ?? 0),
@@ -123,13 +131,14 @@ export function listSources(ctx: Ctx, access: Access | null) {
   };
 }
 
-/** History range and calendars for one account. A wider window resumes older backfill only. */
-export function configureSource(ctx: Ctx, access: Access | null, input: { account: string; kind: 'mail' | 'calendar'; historyDays?: number; calendars?: string[] }) {
+/** History range, older history and calendars for one account. A wider window resumes older backfill only. */
+export function configureSource(ctx: Ctx, access: Access | null, input: { account: string; kind: 'mail' | 'calendar'; historyDays?: number; calendars?: string[]; olderHistory?: boolean }) {
   if (!access?.accounts.some((grant) => grant.account === input.account)) throw new AppError('forbidden', 'Grant CRM access to this account in Ri first');
   const setup = ensureAccountSetup(ctx, input.account, input.kind);
   const days = input.historyDays ?? setup.historyDays;
   if (![30, 90, 365].includes(days)) throw new AppError('invalid_input', 'Choose 30, 90 or 365 days of history');
   ctx.accounts.setup({ account: input.account, kind: input.kind, historyDays: days, calendars: input.calendars ?? setup.calendars });
+  if (input.olderHistory !== undefined) setOlderHistory(ctx, input.account, input.kind, input.olderHistory);
   if (input.kind === 'mail' && setup.checkpoint && days !== setup.historyDays)
     ctx.accounts.commit(input.account, 'mail', changeMailWindow(setup.checkpoint as MailCheckpoint, days, ctx.now()), days > setup.historyDays ? 'importing' : setup.status === 'not_started' ? 'not_started' : 'ready');
   if (input.kind === 'calendar' && setup.checkpoint && (days !== setup.historyDays || input.calendars)) {
@@ -142,7 +151,7 @@ export function configureSource(ctx: Ctx, access: Access | null, input: { accoun
   if (job.state === 'pending') ctx.jobs.wake(job.id);
   touch(ctx, source);
   void CALENDAR_FUTURE_DAYS; void DEFAULT_HISTORY_DAYS;
-  return ctx.accounts.get(input.account, input.kind)!;
+  return { ...ctx.accounts.get(input.account, input.kind)!, olderHistory: olderHistory(ctx, input.account, input.kind) };
 }
 
 export function pauseSource(ctx: Ctx, input: { account: string; paused: boolean }) {

@@ -229,6 +229,19 @@ export function parseCalendarInvite(ics: string): CalendarInvite | null {
   };
 }
 const BULK_LABELS: Record<string, string> = { CATEGORY_PROMOTIONS: "promotions", CATEGORY_SOCIAL: "social", CATEGORY_FORUMS: "forums" };
+/** Why a message looks like bulk or automated mail, from whichever of its headers are at hand. */
+function bulkReasonsFor(header: (name: string) => string | null, from: MailAddress | null, labelIds: string[]): string[] {
+  const reasons: string[] = [];
+  const precedence = header("Precedence")?.toLowerCase() ?? null;
+  const autoSubmitted = header("Auto-Submitted")?.toLowerCase() ?? null;
+  if (header("List-Id")) reasons.push("mailing list");
+  if (header("List-Unsubscribe")) reasons.push("unsubscribe link");
+  if (precedence && ["bulk", "list", "junk"].includes(precedence)) reasons.push(`precedence ${precedence}`);
+  if (autoSubmitted && autoSubmitted !== "no") reasons.push("automated");
+  if (from && isNoReply(from.address)) reasons.push("no-reply sender");
+  for (const label of labelIds) if (BULK_LABELS[label]) reasons.push(BULK_LABELS[label]);
+  return reasons;
+}
 /** Parse a `gmail.read_message` result into a bounded, typed message. */
 export function parseGmailMessage(raw: unknown, options: { maxText?: number } = {}): MailMessage {
   const message = rawMessage.parse(raw);
@@ -259,15 +272,7 @@ export function parseGmailMessage(raw: unknown, options: { maxText?: number } = 
   const labelIds = message.labelIds ?? [];
   const from = parseAddressList(header(payload, "From"))[0] ?? null;
   const listId = header(payload, "List-Id");
-  const precedence = header(payload, "Precedence")?.toLowerCase() ?? null;
-  const autoSubmitted = header(payload, "Auto-Submitted")?.toLowerCase() ?? null;
-  const bulkReasons: string[] = [];
-  if (listId) bulkReasons.push("mailing list");
-  if (header(payload, "List-Unsubscribe")) bulkReasons.push("unsubscribe link");
-  if (precedence && ["bulk", "list", "junk"].includes(precedence)) bulkReasons.push(`precedence ${precedence}`);
-  if (autoSubmitted && autoSubmitted !== "no") bulkReasons.push("automated");
-  if (from && isNoReply(from.address)) bulkReasons.push("no-reply sender");
-  for (const label of labelIds) if (BULK_LABELS[label]) bulkReasons.push(BULK_LABELS[label]);
+  const bulkReasons = bulkReasonsFor((name) => header(payload, name), from, labelIds);
   const subject = decodeMimeWords(header(payload, "Subject") ?? "").replace(/\s+/g, " ").trim().slice(0, 1000);
   const internal = Number(message.internalDate);
   const receivedAt = Number.isFinite(internal) && internal > 0 ? new Date(internal).toISOString() : (() => {
@@ -307,14 +312,43 @@ export function parseGmailMessage(raw: unknown, options: { maxText?: number } = 
 }
 /** Headers from `gmail.get_message` metadata, for a cheap relevance check before reading a body. */
 export interface MailHeaders { id: string; threadId: string; labelIds: string[]; subject: string; from: MailAddress | null; to: MailAddress[]; cc: MailAddress[]; snippet: string; listId: string | null }
+const metadataMessage = z.object({ id: z.string(), threadId: z.string().optional(), labelIds: z.array(z.string()).optional(), snippet: z.string().optional(), headers: z.record(z.string(), z.string()).optional() }).passthrough();
 function parseMetadata(raw: unknown): MailHeaders {
-  const value = z.object({ id: z.string(), threadId: z.string().optional(), labelIds: z.array(z.string()).optional(), snippet: z.string().optional(), headers: z.record(z.string(), z.string()).optional() }).passthrough().parse(raw);
+  const value = metadataMessage.parse(raw);
   const headers = value.headers ?? {};
   return {
     id: value.id, threadId: value.threadId ?? value.id, labelIds: value.labelIds ?? [], subject: decodeMimeWords(headers.Subject ?? ""),
     from: parseAddressList(headers.From)[0] ?? null, to: parseAddressList(headers.To), cc: parseAddressList(headers.Cc), snippet: value.snippet ?? "",
     listId: null,
   };
+}
+/** The digest prefix of a message read from its headers alone, so a later full read can fill it in. */
+export const HEADERS_ONLY = "headers:";
+/**
+ * A message from `gmail.get_message` metadata alone: who, when and the subject, with no body,
+ * snippet or attachments. Older history is read this way. Null when its Date header can't place
+ * it in time. Header names are matched without regard to case.
+ */
+export function mailFromMetadata(raw: unknown): MailMessage | null {
+  const value = metadataMessage.parse(raw);
+  const headers = new Map(Object.entries(value.headers ?? {}).map(([name, text]) => [name.toLowerCase(), text]));
+  const get = (name: string) => headers.get(name.toLowerCase()) ?? null;
+  const date = Date.parse(get("Date") ?? "");
+  if (!Number.isFinite(date)) return null;
+  const labelIds = value.labelIds ?? [];
+  const from = parseAddressList(get("From"))[0] ?? null;
+  const to = parseAddressList(get("To")), cc = parseAddressList(get("Cc"));
+  const subject = decodeMimeWords(get("Subject") ?? "").replace(/\s+/g, " ").trim().slice(0, 1000);
+  const parsed: Omit<MailMessage, "digest"> = {
+    id: value.id, threadId: value.threadId ?? value.id, historyId: null, receivedAt: new Date(date).toISOString(), labelIds, subject,
+    from, to, cc, bcc: parseAddressList(get("Bcc")), replyTo: parseAddressList(get("Reply-To")),
+    dateHeader: get("Date"), messageId: get("Message-ID"), inReplyTo: get("In-Reply-To"),
+    references: (get("References") ?? "").match(/<[^<>\s]+>/g)?.slice(-50) ?? [], listId: get("List-Id"),
+    sent: labelIds.includes("SENT"), draft: labelIds.includes("DRAFT"), discarded: labelIds.includes("TRASH") || labelIds.includes("SPAM"),
+    bulkReasons: bulkReasonsFor(get, from, labelIds),
+    text: "", textTruncated: false, fromHtml: false, attachments: [], invite: null, snippet: "",
+  };
+  return { ...parsed, digest: HEADERS_ONLY + sha256(JSON.stringify([parsed.id, parsed.subject, parsed.from?.normalized, parsed.to.map((a) => a.normalized)])) };
 }
 
 // ─── Gmail sync ──────────────────────────────────────────────────────────────
@@ -328,6 +362,7 @@ export const UNREADABLE_LIMIT = 200;
 // Google's page and sync tokens, history ids and calendar ids are opaque, with no length
 // promised. A checkpoint keeps whatever Google gave, so the schemas below check their shape only:
 // a length cap here would stop an account the first time Google handed out a longer one.
+const OLDER_START = { before: null, pageToken: null, pages: 0, complete: false, completedAt: null, oldestAt: null, restarts: 0 };
 export const mailCheckpointSchema = z.object({
   version: z.literal(1),
   // 320 characters is the longest valid address (RFC 3696).
@@ -336,7 +371,13 @@ export const mailCheckpointSchema = z.object({
   windowStart: z.string(),
   backfill: z.object({ pageToken: z.string().nullable(), pages: z.number().int().min(0), complete: z.boolean(), completedAt: z.string().nullable(), oldestAt: z.string().nullable() }).strict(),
   history: z.object({ historyId: z.string().nullable(), pageToken: z.string().nullable(), checkedAt: z.string().nullable() }).strict(),
-  lane: z.enum(["history", "backfill"]),
+  /**
+   * Mail before the window, read from headers alone (who, when and the subject), newest first.
+   * It starts once the window is in. `before` is where the walk began, and stays put: a page
+   * token Gmail no longer takes restarts the walk there, and what was read is skipped unread.
+   */
+  older: z.object({ before: z.string().nullable(), pageToken: z.string().nullable(), pages: z.number().int().min(0), complete: z.boolean(), completedAt: z.string().nullable(), oldestAt: z.string().nullable(), restarts: z.number().int().min(0) }).strict().default(() => ({ ...OLDER_START })),
+  lane: z.enum(["history", "backfill", "older"]),
   rescans: z.number().int().min(0),
   lastSuccessAt: z.string().nullable(),
   /** Messages Ri couldn't read, set aside so the rest keep coming. Tried again with backoff. */
@@ -351,7 +392,7 @@ export interface MailStepResult {
   checkpoint: MailCheckpoint;
   /** More work is ready now: an unfinished page, backfill or history page. */
   more: boolean;
-  lane: "profile" | "history" | "backfill";
+  lane: "profile" | "history" | "backfill" | "older";
   read: number;
   skipped: number;
   removed: number;
@@ -377,14 +418,21 @@ export interface MailSyncOptions {
   maxBodies?: number;
   maxMetadata?: number;
   pageSize?: number;
-  /** True when this message already has an outcome. Seen messages are never read again. */
-  seen(messageId: string): boolean;
+  /**
+   * True when this message already has an outcome. Seen messages are never read again. With
+   * `fully`, a message read from its headers alone counts as unseen, so a full read fills it in.
+   */
+  seen(messageId: string, fully?: boolean): boolean;
+  /** Walk mail before the window from headers alone once the window is in. Needs `ingestHeaders`. */
+  older?: boolean;
+  /** Persist one older message read from its headers alone (see `mailFromMetadata`). */
+  ingestHeaders?(message: MailMessage): void | Promise<void>;
   /** Optional cheap header check for incremental mail before reading a body. */
   relevant?(headers: MailHeaders): boolean;
   /** Persist one message. Called once per new message, in order. */
   ingest(message: MailMessage): void | Promise<void>;
-  /** Remember an irrelevant message so it is never read again. */
-  skip(messageId: string, threadId: string): void;
+  /** Remember an irrelevant message so it is never read again. `headersOnly` when only its headers were read. */
+  skip(messageId: string, threadId: string, headersOnly?: boolean): void;
   /** The message was deleted upstream: mark its evidence unavailable, never invent other changes. */
   removed(messageId: string): void;
   /** Labels changed, such as moving to Trash. */
@@ -394,7 +442,7 @@ function windowStartFor(days: number, now: Date) {
   return new Date(now.getTime() - days * 864e5).toISOString();
 }
 export function newMailCheckpoint(windowDays: number, now = new Date()): MailCheckpoint {
-  return { version: 1, emailAddress: null, windowDays, windowStart: windowStartFor(windowDays, now), backfill: { pageToken: null, pages: 0, complete: false, completedAt: null, oldestAt: null }, history: { historyId: null, pageToken: null, checkedAt: null }, lane: "backfill", rescans: 0, lastSuccessAt: null, unreadable: [] };
+  return { version: 1, emailAddress: null, windowDays, windowStart: windowStartFor(windowDays, now), backfill: { pageToken: null, pages: 0, complete: false, completedAt: null, oldestAt: null }, history: { historyId: null, pageToken: null, checkedAt: null }, older: { ...OLDER_START }, lane: "backfill", rescans: 0, lastSuccessAt: null, unreadable: [] };
 }
 /** Widen or narrow the window. A wider window resumes backfill for the older range only. */
 export function changeMailWindow(checkpoint: MailCheckpoint, windowDays: number, now = new Date()): MailCheckpoint {
@@ -402,15 +450,21 @@ export function changeMailWindow(checkpoint: MailCheckpoint, windowDays: number,
   if (windowDays <= checkpoint.windowDays) return { ...checkpoint, windowDays, windowStart };
   return { ...checkpoint, windowDays, windowStart, backfill: { ...checkpoint.backfill, pageToken: null, pages: 0, complete: false, completedAt: null } };
 }
-/** Coverage for the Sources screen: what range was checked and whether it is partial. */
+/** A checkpoint saved before older history existed has no `older`: not started. */
+function olderCoverage(older: { before: string | null; complete: boolean; oldestAt: string | null } | undefined) {
+  return { started: !!older?.before, complete: !!older?.complete, from: older?.oldestAt ?? null };
+}
+/** Coverage for the Sources screen: what range was checked and whether it is partial. Takes a stored checkpoint as saved. */
 export function mailCoverage(checkpoint: MailCheckpoint | null) {
-  if (!checkpoint) return { from: null, to: null, partial: true, lastSuccessAt: null, rescans: 0 };
+  if (!checkpoint) return { from: null, to: null, partial: true, lastSuccessAt: null, rescans: 0, older: null };
   return {
     from: checkpoint.backfill.complete ? checkpoint.windowStart : checkpoint.backfill.oldestAt ?? null,
     to: checkpoint.lastSuccessAt,
     partial: !checkpoint.backfill.complete,
     lastSuccessAt: checkpoint.lastSuccessAt,
     rescans: checkpoint.rescans,
+    /** Mail before the window, read from headers alone: how far back so far, and whether it's done. */
+    older: olderCoverage(checkpoint.older),
   };
 }
 // 500 is Gmail's own maximum page size.
@@ -428,8 +482,10 @@ const unixSeconds = (iso: string) => Math.floor(Date.parse(iso) / 1000);
 /**
  * One bounded Gmail step. While the initial backfill runs, steps alternate
  * between current changes and older pages, so new mail is never stuck behind
- * history. An expired history checkpoint restarts a bounded rescan of the
- * configured window, never the whole mailbox.
+ * history. Once the window is in, with `older` on, steps alternate between
+ * current changes and mail before the window, read from headers alone, until
+ * the start of the mailbox. An expired history checkpoint restarts a rescan
+ * of the window and keeps the older walk where it was.
  */
 export async function gmailSyncStep(options: MailSyncOptions): Promise<MailStepResult> {
   const now = options.now ?? (() => new Date());
@@ -446,7 +502,8 @@ export async function gmailSyncStep(options: MailSyncOptions): Promise<MailStepR
     checkpoint = { ...checkpoint, emailAddress: profile.emailAddress, history: { historyId: profile.historyId, pageToken: null, checkedAt: null } };
     return { checkpoint, more: true, lane: "profile", ...result };
   }
-  const lane: "history" | "backfill" = checkpoint.backfill.complete ? "history" : checkpoint.lane === "history" ? "backfill" : "history";
+  const olderDue = !!options.older && !!options.ingestHeaders && checkpoint.backfill.complete && !checkpoint.older.complete;
+  const lane: "history" | "backfill" | "older" = checkpoint.lane !== "history" ? "history" : !checkpoint.backfill.complete ? "backfill" : olderDue ? "older" : "history";
   let bodies = 0, metadata = 0;
 
   // A message can be deleted after it was listed, even later in the same history
@@ -477,7 +534,7 @@ export async function gmailSyncStep(options: MailSyncOptions): Promise<MailStepR
   const setAsideIds = () => new Set(checkpoint.unreadable.map((entry) => entry.id));
   let waiting = setAsideIds();
   const process = async (id: string, threadId: string, mode: "full" | "headers", again = false) => {
-    if (options.seen(id) || (!again && waiting.has(id))) return true;
+    if (options.seen(id, true) || (!again && waiting.has(id))) return true;
     try {
       if (mode === "headers" && options.relevant) {
         if (metadata >= maxMetadata) return false;
@@ -528,7 +585,7 @@ export async function gmailSyncStep(options: MailSyncOptions): Promise<MailStepR
       if ((error as AppError)?.code === "not_found") {
         // History expired: rescan the configured window from a fresh checkpoint.
         const fresh = newMailCheckpoint(checkpoint.windowDays, now());
-        return { checkpoint: { ...fresh, emailAddress: checkpoint.emailAddress, rescans: checkpoint.rescans + 1, lastSuccessAt: checkpoint.lastSuccessAt, unreadable: checkpoint.unreadable }, more: true, lane, ...result };
+        return { checkpoint: { ...fresh, emailAddress: checkpoint.emailAddress, rescans: checkpoint.rescans + 1, lastSuccessAt: checkpoint.lastSuccessAt, unreadable: checkpoint.unreadable, older: checkpoint.older }, more: true, lane, ...result };
       }
       throw error;
     }
@@ -558,7 +615,53 @@ export async function gmailSyncStep(options: MailSyncOptions): Promise<MailStepR
       history: last ? { historyId: page.historyId, pageToken: null, checkedAt: at } : { ...checkpoint.history, pageToken: page.nextPageToken!, checkedAt: at },
       lastSuccessAt: at,
     };
-    return { checkpoint, more: !last || !checkpoint.backfill.complete, lane, ...result };
+    return { checkpoint, more: !last || !checkpoint.backfill.complete || olderDue, lane, ...result };
+  }
+
+  if (lane === "older") {
+    const before = checkpoint.older.before ?? checkpoint.windowStart;
+    const token = checkpoint.older.pageToken;
+    let page: z.infer<typeof searchResult>;
+    try {
+      // Only ids come back, so a page is Gmail's largest: fewer calls to walk years of mail.
+      page = await call("gmail.search_messages", { query: `(${options.query}) before:${unixSeconds(before)}`, maxResults: 500, ...(token ? { pageToken: token } : {}) }, searchResult);
+    } catch (error) {
+      // A page token Gmail no longer takes is a 400. Walk again from where this walk began:
+      // messages already read are skipped without another call.
+      if (token && ((error as AppError)?.httpStatus === 400 || (error as AppError)?.code === "invalid_input"))
+        return { checkpoint: { ...checkpoint, lane, older: { ...checkpoint.older, before, pageToken: null, restarts: checkpoint.older.restarts + 1 } }, more: true, lane, ...result };
+      throw error;
+    }
+    let oldestAt = checkpoint.older.oldestAt;
+    for (const listed of page.messages) {
+      const id = listed.id, threadId = listed.threadId ?? listed.id;
+      if (options.seen(id) || waiting.has(id)) continue;
+      if (!budgetLeft()) {
+        // The page is listed again next time. What was read is skipped then.
+        result.yielded = true;
+        return { checkpoint: { ...checkpoint, lane, older: { ...checkpoint.older, before, oldestAt } }, more: true, lane, ...result };
+      }
+      try {
+        const raw = await read("gmail.get_message", { messageId: id, format: "metadata" });
+        if (raw === null) { gone(id, threadId); continue; }
+        const message = mailFromMetadata(raw);
+        if (!message || (options.relevant && !options.relevant(parseMetadata(raw)))) { options.skip(id, threadId, true); result.skipped++; continue; }
+        await options.ingestHeaders!(message);
+        result.read++;
+        if (!oldestAt || message.receivedAt < oldestAt) oldestAt = message.receivedAt;
+      } catch (error) {
+        setAside(id, threadId, error);
+      }
+    }
+    const at = now().toISOString();
+    const complete = !page.nextPageToken;
+    checkpoint = {
+      ...checkpoint,
+      lane,
+      older: { ...checkpoint.older, before, oldestAt, pageToken: page.nextPageToken ?? null, pages: checkpoint.older.pages + 1, complete, completedAt: complete ? at : null },
+      lastSuccessAt: at,
+    };
+    return { checkpoint, more: true, lane, ...result };
   }
 
   const query = `(${options.query}) after:${unixSeconds(checkpoint.windowStart)}`;
@@ -582,6 +685,7 @@ export async function gmailSyncStep(options: MailSyncOptions): Promise<MailStepR
 
 // ─── Calendar sync ───────────────────────────────────────────────────────────
 
+const CALENDAR_OLDER_START = { before: null, pageToken: null, complete: false, completedAt: null, events: 0, oldestAt: null };
 export const calendarCheckpointSchema = z.object({
   version: z.literal(1),
   calendarId: z.string().min(1),
@@ -595,6 +699,13 @@ export const calendarCheckpointSchema = z.object({
   lastSuccessAt: z.string().nullable(),
   resets: z.number().int().min(0),
   timeZone: z.string().nullable(),
+  /**
+   * Events before the window: one paged scan with no start date, which Calendar answers from
+   * the calendar's first event. It starts once the window is in. `before` is the window's start
+   * when it began, kept when the window later moves forward.
+   */
+  older: z.object({ before: z.string().nullable(), pageToken: z.string().nullable(), complete: z.boolean(), completedAt: z.string().nullable(), events: z.number().int().min(0), oldestAt: z.string().nullable() }).strict().default(() => ({ ...CALENDAR_OLDER_START })),
+  lane: z.enum(["window", "older"]).default("window"),
 }).strict();
 export type CalendarCheckpoint = z.infer<typeof calendarCheckpointSchema>;
 export const calendarEventSchema = z.object({
@@ -634,11 +745,15 @@ export function newCalendarCheckpoint(calendarId: string, pastDays: number, futu
     version: 1, calendarId, pastDays, futureDays,
     window: { from: new Date(now.getTime() - pastDays * 864e5).toISOString(), to: new Date(now.getTime() + futureDays * 864e5).toISOString() },
     phase: "full", pageToken: null, syncToken: null, completedAt: null, lastSuccessAt: null, resets: 0, timeZone: null,
+    older: { ...CALENDAR_OLDER_START }, lane: "window",
   };
 }
 export function calendarCoverage(checkpoint: CalendarCheckpoint | null) {
-  if (!checkpoint) return { from: null, to: null, partial: true, lastSuccessAt: null, resets: 0 };
-  return { from: checkpoint.window.from, to: checkpoint.window.to, partial: !checkpoint.completedAt, lastSuccessAt: checkpoint.lastSuccessAt, resets: checkpoint.resets };
+  if (!checkpoint) return { from: null, to: null, partial: true, lastSuccessAt: null, resets: 0, older: null };
+  return {
+    from: checkpoint.window.from, to: checkpoint.window.to, partial: !checkpoint.completedAt, lastSuccessAt: checkpoint.lastSuccessAt, resets: checkpoint.resets,
+    older: olderCoverage(checkpoint.older),
+  };
 }
 export interface CalendarStepResult { checkpoint: CalendarCheckpoint; more: boolean; events: number; cancelled: number }
 /**
@@ -646,6 +761,8 @@ export interface CalendarStepResult { checkpoint: CalendarCheckpoint; more: bool
  * token returns only changes. A cancelled event is reported, not dropped, so
  * the app can keep its history. An expired token (410) restarts the window.
  * A missing calendar (404) fails the step and keeps the token. When half the future window has passed, a fresh full scan moves it forward.
+ * With `older` on, once the window is in, steps alternate between changes and
+ * a scan of every event before the window. Both resets keep that scan's place.
  */
 export async function calendarSyncStep(options: {
   invocation: Capable;
@@ -654,13 +771,17 @@ export async function calendarSyncStep(options: {
   checkpoint: CalendarCheckpoint;
   now?: () => Date;
   pageSize?: number;
+  /** Scan every event before the window once the window is in. */
+  older?: boolean;
   ingest(event: CalendarEvent): void | Promise<void>;
 }): Promise<CalendarStepResult> {
   const now = options.now ?? (() => new Date());
   let checkpoint = calendarCheckpointSchema.parse(options.checkpoint);
   const halfway = Date.parse(checkpoint.window.to) - (checkpoint.futureDays * 864e5) / 2;
   if (checkpoint.phase === "incremental" && now().getTime() > halfway)
-    checkpoint = { ...newCalendarCheckpoint(checkpoint.calendarId, checkpoint.pastDays, checkpoint.futureDays, now()), resets: checkpoint.resets, lastSuccessAt: checkpoint.lastSuccessAt, timeZone: checkpoint.timeZone };
+    checkpoint = { ...newCalendarCheckpoint(checkpoint.calendarId, checkpoint.pastDays, checkpoint.futureDays, now()), resets: checkpoint.resets, lastSuccessAt: checkpoint.lastSuccessAt, timeZone: checkpoint.timeZone, older: checkpoint.older };
+  const olderDue = !!options.older && checkpoint.phase === "incremental" && !checkpoint.older.complete;
+  if (olderDue && checkpoint.lane !== "older") return calendarOlderStep(options, checkpoint, now);
   const input = checkpoint.phase === "full"
     ? { calendarId: checkpoint.calendarId, timeMin: checkpoint.window.from, timeMax: checkpoint.window.to, maxResults: options.pageSize ?? 250, ...(checkpoint.pageToken ? { pageToken: checkpoint.pageToken } : {}) }
     : { calendarId: checkpoint.calendarId, syncToken: checkpoint.syncToken!, maxResults: options.pageSize ?? 250, ...(checkpoint.pageToken ? { pageToken: checkpoint.pageToken } : {}) };
@@ -672,7 +793,7 @@ export async function calendarSyncStep(options: {
     // find it either, so the token is kept for when it's back. A hub that names no status restarts.
     if ((error as AppError)?.code === "not_found" && (error as AppError).httpStatus !== 404 && checkpoint.phase === "incremental") {
       const fresh = newCalendarCheckpoint(checkpoint.calendarId, checkpoint.pastDays, checkpoint.futureDays, now());
-      return { checkpoint: { ...fresh, resets: checkpoint.resets + 1, lastSuccessAt: checkpoint.lastSuccessAt, timeZone: checkpoint.timeZone }, more: true, events: 0, cancelled: 0 };
+      return { checkpoint: { ...fresh, resets: checkpoint.resets + 1, lastSuccessAt: checkpoint.lastSuccessAt, timeZone: checkpoint.timeZone, older: checkpoint.older }, more: true, events: 0, cancelled: 0 };
     }
     throw error;
   }
@@ -691,8 +812,39 @@ export async function calendarSyncStep(options: {
     phase: last && (page.nextSyncToken || checkpoint.syncToken) ? "incremental" : checkpoint.phase,
     completedAt: last ? (checkpoint.completedAt ?? at) : checkpoint.completedAt,
     lastSuccessAt: at,
+    lane: "window",
   };
-  return { checkpoint, more: !last, events: page.events.length, cancelled };
+  const olderNext = !!options.older && checkpoint.phase === "incremental" && !checkpoint.older.complete;
+  return { checkpoint, more: !last || olderNext, events: page.events.length, cancelled };
+}
+/**
+ * One page of the events before the window, oldest first as Calendar lists them without a start
+ * date. A page token Calendar no longer takes restarts the scan: events are stored idempotently.
+ */
+async function calendarOlderStep(options: { invocation: Capable; account: string; binding: string; pageSize?: number; ingest(event: CalendarEvent): void | Promise<void> }, checkpoint: CalendarCheckpoint, now: () => Date): Promise<CalendarStepResult> {
+  const before = checkpoint.older.before ?? checkpoint.window.from;
+  const token = checkpoint.older.pageToken;
+  let page: z.infer<typeof syncPage>;
+  try {
+    page = syncPage.parse(await options.invocation.capability("google_calendar.sync_events", { calendarId: checkpoint.calendarId, timeMax: before, maxResults: options.pageSize ?? 250, ...(token ? { pageToken: token } : {}) }, { binding: options.binding, account: options.account }));
+  } catch (error) {
+    const status = (error as AppError)?.httpStatus;
+    if (token && (status === 400 || status === 410))
+      return { checkpoint: { ...checkpoint, lane: "older", older: { ...checkpoint.older, before, pageToken: null } }, more: true, events: 0, cancelled: 0 };
+    throw error;
+  }
+  let cancelled = 0, oldestAt = checkpoint.older.oldestAt;
+  for (const event of page.events) {
+    if (event.cancelled) cancelled++;
+    else if (event.start && (!oldestAt || event.start < oldestAt)) oldestAt = event.start;
+    await options.ingest(event);
+  }
+  const at = now().toISOString();
+  const complete = !page.nextPageToken;
+  return {
+    checkpoint: { ...checkpoint, lane: "older", lastSuccessAt: at, older: { before, pageToken: page.nextPageToken ?? null, complete, completedAt: complete ? at : null, events: checkpoint.older.events + page.events.length, oldestAt } },
+    more: true, events: page.events.length, cancelled,
+  };
 }
 export async function listCalendars(invocation: Capable, account: string, binding: string) {
   const result = z.object({ calendars: z.array(z.object({ id: z.string(), summary: z.string().optional(), primary: z.boolean().optional(), accessRole: z.string().optional(), hidden: z.boolean().optional() }).passthrough()) }).passthrough()
@@ -787,8 +939,9 @@ export type AccountStore = ReturnType<typeof createAccountStore>;
  */
 export function createMailIndex(db: SqlDatabase) {
   return {
-    seen(account: string, messageId: string): boolean {
-      return !!db.prepare("SELECT 1 FROM app_mail_messages WHERE account = ? AND message_id = ?").get(account, messageId);
+    /** With `fully`, a message read from its headers alone (see `HEADERS_ONLY`) counts as unseen. */
+    seen(account: string, messageId: string, fully = false): boolean {
+      return !!db.prepare(`SELECT 1 FROM app_mail_messages WHERE account = ? AND message_id = ?${fully ? " AND (digest IS NULL OR digest NOT LIKE 'headers:%')" : ""}`).get(account, messageId);
     },
     outcome(account: string, messageId: string): "kept" | "skipped" | "removed" | null {
       const row = db.prepare("SELECT outcome FROM app_mail_messages WHERE account = ? AND message_id = ?").get(account, messageId);

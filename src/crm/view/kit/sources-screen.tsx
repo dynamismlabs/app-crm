@@ -34,6 +34,10 @@ export interface SourceAccount {
   /** Local dates covered by imported records. */
   coverage?: { from: string; to: string; partial: boolean };
   historyDays?: HistoryDays;
+  /** How the history range reads, when "Last N days" would undersell it, such as "Full messages, last 90 days". */
+  historyLabel?: string;
+  /** History before the range: whether it's read, and how far it has got. */
+  older?: { on: boolean; label: string; choice: string } | null;
   lastSuccessAt?: string | null;
   pending?: number;
   failed?: number;
@@ -60,6 +64,8 @@ export interface SourcesScreenProps {
   /** Delete what this app imported from an account or file. Called after confirmation. */
   onDeleteImported(id: string): MaybePromise;
   onChangeHistory?(id: string, days: HistoryDays): MaybePromise;
+  /** Read history before the range, or stop. */
+  onChangeOlder?(id: string, on: boolean): MaybePromise;
   onRevokeShare?(id: string): MaybePromise;
   /** App-specific guidance, such as what a mail search looks for. */
   note?: ReactNode;
@@ -320,8 +326,14 @@ function AccountCard({ account, zone, now, busy, failure, act, props, onDelete, 
         </div>
         <div className="ri-account__fact">
           <dt>History</dt>
-          <dd>{account.historyDays ? `Last ${account.historyDays} days` : "Not chosen"}</dd>
+          <dd>{account.historyLabel ?? (account.historyDays ? `Last ${account.historyDays} days` : "Not chosen")}</dd>
         </div>
+        {account.older && (
+          <div className="ri-account__fact">
+            <dt>Older history</dt>
+            <dd>{account.older.label}</dd>
+          </div>
+        )}
         <div className="ri-account__fact">
           <dt>Covers</dt>
           <dd>
@@ -380,6 +392,18 @@ function AccountCard({ account, zone, now, busy, failure, act, props, onDelete, 
             onChange={(value) => {
               const days = Number(value) as HistoryDays;
               if ([30, 90, 365].includes(days)) void act(key("history"), () => props.onChangeHistory!(account.id, days), `History set to ${days} days for ${account.label}`);
+            }}
+          />
+        )}
+        {props.onChangeOlder && account.older && (
+          <Select
+            label="Older history"
+            value={account.older.on ? "on" : "off"}
+            options={[{ value: "on", label: account.older.choice }, { value: "off", label: "Don't read" }]}
+            disabled={busy === key("older")}
+            onChange={(value) => {
+              const on = value === "on";
+              void act(key("older"), () => props.onChangeOlder!(account.id, on), on ? `Reading older history for ${account.label}` : `Older history stopped for ${account.label}`);
             }}
           />
         )}

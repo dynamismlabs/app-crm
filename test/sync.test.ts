@@ -110,7 +110,8 @@ describe('bounded Gmail and Calendar sync', () => {
     const account = ctx!.accounts.get('personal', 'mail')!;
     expect((account.checkpoint as { rescans: number }).rescans).toBe(1);
     expect(ctx!.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM interactions WHERE source_key = 'account:personal' AND external_id = 'p1'")!.count).toBe(1);
-    expect(host.calls.filter((item) => item.name === 'gmail.search_messages').every((item) => /after:\d+/.test(String(item.input.query)))).toBe(true);
+    // The window is searched after its start and older history before it: never the whole mailbox in one search.
+    expect(host.calls.filter((item) => item.name === 'gmail.search_messages').every((item) => /after:\d+|before:\d+/.test(String(item.input.query)))).toBe(true);
   });
 
   it.each(HUBS)('restarts a calendar\'s window when its sync token expires (410), and keeps the token when the calendar is missing (404), %s', async (_, beforeRi7) => {
@@ -186,10 +187,11 @@ describe('bounded Gmail and Calendar sync', () => {
 
   it('records calendar events as scheduled or past without implying attendance, and keeps canceled events as canceled', async () => {
     const accounts = world();
-    accounts.personal.eventChanges = [[{ ...accounts.personal.events![0], cancelled: true }]];
     const host = fakeHost(accounts);
     const scheduled = job([{ account: 'personal', binding: 'calendar' }], host.capability);
     await drain(scheduled);
+    // Canceled after the first import.
+    accounts.personal.eventChanges = [[{ ...accounts.personal.events![0], cancelled: true }]];
     const lee = (await call('list_people', { limit: 10, filters: { text: 'Lee' } }, owner())).items[0];
     const timeline = await call('list_interactions', { subjectKind: 'person', subjectId: lee.id, limit: 10 }, owner());
     expect(timeline.items[0].label).toBe('Past calendar event');
@@ -324,7 +326,131 @@ describe('what Google hands out is kept whatever its length', () => {
     expect(mailCheckpointSchema.parse(value)).toEqual(value);
   });
   it('a calendar checkpoint keeps long ids and tokens', () => {
-    const value = { version: 1, calendarId: long('c') + '@group.calendar.google.com', pastDays: 365, futureDays: 120, window: { from: '2025-12-09T00:00:00Z', to: '2027-04-08T00:00:00Z' }, phase: 'incremental', pageToken: long('p'), syncToken: long('s'), completedAt: null, lastSuccessAt: null, resets: 0, timeZone: 'America/Argentina/ComodRivadavia' };
+    const value = { version: 1, calendarId: long('c') + '@group.calendar.google.com', pastDays: 365, futureDays: 120, window: { from: '2025-12-09T00:00:00Z', to: '2027-04-08T00:00:00Z' }, phase: 'incremental', pageToken: long('p'), syncToken: long('s'), completedAt: null, lastSuccessAt: null, resets: 0, timeZone: 'America/Argentina/ComodRivadavia', older: { before: '2025-12-09T00:00:00Z', pageToken: long('o'), complete: false, completedAt: null, events: 3, oldestAt: null }, lane: 'older' };
     expect(calendarCheckpointSchema.parse(value)).toEqual(value);
+  });
+});
+
+describe('older history', () => {
+  const yearsAgo = (years: number, days = 0) => recent(365 * years + days);
+  /** The world, plus years of mail before the 90-day window. */
+  function olderWorld(): Record<string, FakeAccount> {
+    const accounts = world();
+    accounts.personal.mail.push(
+      mail('o1', { from: OWNER, to: ['Ada Byrne <ada@harbor.example>'], subject: 'Harbor project', body: 'OLD BODY that is never stored', sent: true, date: yearsAgo(3), messageId: '<o1@personal.example>' }),
+      mail('o2', { from: 'Ada Byrne <ada@harbor.example>', to: [OWNER], subject: 'Re: Harbor project', body: 'OLD REPLY that is never stored', date: yearsAgo(3, -1), inReplyTo: '<o1@personal.example>' }),
+      mail('o3', { from: 'Old Stranger <pitch@cold.example>', to: [OWNER], subject: 'A quick question', body: 'We have never met', date: yearsAgo(2) }),
+      mail('o4', { from: 'Maya Chen <maya@northstar.example>', to: [OWNER], subject: 'Coffee?', body: 'Coffee next week?', date: yearsAgo(2, 10) }),
+      mail('o5', { from: 'Deals <deals@shop.example>', to: [OWNER], subject: 'Sale', body: 'Sale', date: yearsAgo(1), labels: ['INBOX', 'CATEGORY_PROMOTIONS'] }),
+    );
+    return accounts;
+  }
+  const interaction = (id: string) => ctx!.db.get<{ id: string; digest: string; evidence_id: string }>("SELECT id, digest, evidence_id FROM interactions WHERE external_id = ?", id);
+  const stored = (id: string) => ctx!.db.get<{ blob_digest: string | null; excerpt: string | null }>('SELECT blob_digest, excerpt FROM evidence WHERE id = ?', interaction(id)!.evidence_id)!;
+  const mailCheckpoint = (account = 'personal') => mailCheckpointSchema.parse(ctx!.accounts.get(account, 'mail')!.checkpoint);
+
+  it('walks mail before the window from headers alone: old sent mail and replies add people, strangers and bulk stay out, and no text is stored or extracted', async () => {
+    const accounts = olderWorld();
+    // A Date header carries whole seconds.
+    const oldest = new Date(Math.floor(Date.parse(accounts.personal.mail.find((item) => item.id === 'o1')!.date) / 1000) * 1000).toISOString();
+    const host = fakeHost(accounts, { ai: () => '{"commitments":[],"resolutions":[],"facts":[],"stages":[]}' });
+    await call('set_extraction', { enabled: true }, owner());
+    await drain(job([{ account: 'personal' }], host.capability), 80);
+    expect(await names()).toContain('Ada Byrne');
+    expect(['o1', 'o2', 'o4'].map((id) => !!interaction(id))).toEqual([true, true, true]);
+    // A stranger who wrote years ago is neither kept nor raised for review, and bulk mail is left out.
+    expect(interaction('o3')).toBeUndefined();
+    expect(interaction('o5')).toBeUndefined();
+    expect(await names()).not.toContain('Old Stranger');
+    expect((await call('list_sources', {}, owner(['personal']))).incomingOnly).toBe(1);
+    // Read from headers alone: no body was fetched, none stored, nothing queued for extraction.
+    expect(host.calls.some((item) => item.name === 'gmail.read_message' && String(item.input.messageId).startsWith('o'))).toBe(false);
+    expect(stored('o1')).toEqual({ blob_digest: null, excerpt: null });
+    expect(ctx!.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM work_items WHERE kind = 'extract' AND payload LIKE ?", `%${interaction('o2')!.id}%`)!.count).toBe(0);
+    // It searched before the window's start, and finished.
+    const checkpoint = mailCheckpoint();
+    expect(host.calls.some((item) => item.name === 'gmail.search_messages' && String(item.input.query).includes(`before:${Math.floor(Date.parse(checkpoint.windowStart) / 1000)}`))).toBe(true);
+    expect(checkpoint.older).toMatchObject({ complete: true, oldestAt: oldest });
+    const sources = await call('list_sources', {}, owner(['personal']));
+    expect(sources.accounts.find((item: { kind: string }) => item.kind === 'mail').older).toEqual({ on: true, started: true, complete: true, from: oldest });
+  });
+
+  it('can be turned off for an account, and on again to pick up where it was', async () => {
+    const host = fakeHost(olderWorld());
+    const scheduled = job([{ account: 'personal' }], host.capability);
+    await call('configure_source', { sourceAccount: 'personal', kind: 'mail', olderHistory: false }, owner(['personal']));
+    await drain(scheduled, 80);
+    expect(host.calls.some((item) => item.name === 'gmail.search_messages' && /before:/.test(String(item.input.query)))).toBe(false);
+    expect(interaction('o1')).toBeUndefined();
+    expect((await call('list_sources', {}, owner(['personal']))).accounts.find((item: { kind: string }) => item.kind === 'mail').older).toMatchObject({ on: false, started: false });
+    expect((await call('configure_source', { sourceAccount: 'personal', kind: 'mail', olderHistory: true }, owner(['personal']))).olderHistory).toBe(true);
+    await drain(scheduled, 80);
+    expect(await names()).toContain('Ada Byrne');
+    expect(mailCheckpoint().older.complete).toBe(true);
+  });
+
+  it('an account imported before older history existed starts reading it, and a wider window fills in the text of mail read by headers', async () => {
+    const accounts = olderWorld();
+    // Two hundred days ago: older than 90 days, inside 365.
+    accounts.personal.mail.push(mail('o6', { from: OWNER, to: ['Ada Byrne <ada@harbor.example>'], subject: 'Catching up', body: 'It has been a while. FULL TEXT', sent: true, date: recent(200) }));
+    const host = fakeHost(accounts);
+    const scheduled = job([{ account: 'personal' }], host.capability);
+    await call('configure_source', { sourceAccount: 'personal', kind: 'mail', olderHistory: false }, owner(['personal']));
+    await drain(scheduled, 80);
+    // As v0.2.6 saved it: no `older` in the checkpoint.
+    const { older: _older, ...saved } = mailCheckpoint();
+    ctx!.accounts.commit('personal', 'mail', saved, 'ready');
+    await call('configure_source', { sourceAccount: 'personal', kind: 'mail', olderHistory: true }, owner(['personal']));
+    await drain(scheduled, 80);
+    expect(stored('o6')).toEqual({ blob_digest: null, excerpt: null });
+    expect(interaction('o6')!.digest.startsWith('headers:')).toBe(true);
+    await call('configure_source', { sourceAccount: 'personal', kind: 'mail', historyDays: 365 }, owner(['personal']));
+    await drain(scheduled, 80);
+    expect(host.calls.some((item) => item.name === 'gmail.read_message' && item.input.messageId === 'o6')).toBe(true);
+    expect(stored('o6').excerpt).toContain('FULL TEXT');
+    expect(interaction('o6')!.digest.startsWith('headers:')).toBe(false);
+    expect(ctx!.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM interactions WHERE external_id = 'o6'")!.count).toBe(1);
+    // Mail older than the new window stays as it was read.
+    expect(stored('o1')).toEqual({ blob_digest: null, excerpt: null });
+  });
+
+  it('a page token Gmail no longer takes walks again from the start of the walk, with nothing read twice', async () => {
+    const accounts = olderWorld();
+    accounts.personal.mail.push(...Array.from({ length: 6 }, (_, index) => mail(`old-sent-${index}`, { from: OWNER, to: [`Friend ${index} <friend${index}@old.example>`], body: 'Old note', sent: true, date: yearsAgo(4, index) })));
+    const host = fakeHost(accounts, { pageSize: 2, stalePageTokens: new Set(['p4']) });
+    await drain(job([{ account: 'personal' }], host.capability), 120);
+    const checkpoint = mailCheckpoint();
+    expect(checkpoint.older).toMatchObject({ complete: true, restarts: 1 });
+    expect(await names()).toEqual(expect.arrayContaining(['Ada Byrne', 'Friend 0', 'Friend 5']));
+    const metadataReads = host.calls.filter((item) => item.name === 'gmail.get_message' && String(item.input.messageId).startsWith('old-sent-'));
+    expect(metadataReads.length).toBe(6);
+  });
+
+  it('scans every meeting before the calendar window with no start date, and old small meetings add people', async () => {
+    const accounts = world();
+    const hour = 36e5;
+    accounts.personal.events!.push(
+      { id: 'old-coffee', summary: 'Intro coffee', start: yearsAgo(4), end: new Date(Date.parse(yearsAgo(4)) + hour).toISOString(), attendees: [{ email: OWNER, self: true, organizer: true }, { email: 'rin@oldfriends.example', displayName: 'Rin Sato' }] },
+      { id: 'old-summit', summary: 'Summit', start: yearsAgo(2), end: new Date(Date.parse(yearsAgo(2)) + hour).toISOString(), attendees: [{ email: OWNER, self: true }, ...Array.from({ length: 30 }, (_, index) => ({ email: `guest${index}@summit.example` }))] },
+    );
+    const oldest = accounts.personal.events!.find((event) => event.id === 'old-coffee')!.start;
+    const host = fakeHost(accounts, { eventPageSize: 1 });
+    await drain(job([{ account: 'personal', binding: 'calendar' }], host.capability), 80);
+    expect(await names()).toContain('Rin Sato');
+    const checkpoint = calendarCheckpointSchema.parse((ctx!.accounts.get('personal', 'calendar')!.checkpoint as Record<string, unknown>).primary);
+    expect(host.calls.some((item) => item.name === 'google_calendar.sync_events' && item.input.timeMax === checkpoint.window.from && item.input.timeMin === undefined)).toBe(true);
+    expect(checkpoint.older).toMatchObject({ complete: true, oldestAt: oldest, before: checkpoint.window.from });
+    // Still one record per event, and the large one kept out as before.
+    expect(ctx!.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM interactions WHERE external_id LIKE '%old-coffee%'")!.count).toBe(1);
+    expect(await names()).not.toContain('guest1@summit.example');
+    const sources = await call('list_sources', {}, owner(['personal']));
+    expect(sources.accounts.find((item: { kind: string }) => item.kind === 'calendar').older).toEqual({ on: true, started: true, complete: true, from: oldest });
+  });
+
+  it('a calendar checkpoint saved before older history parses with it not started', () => {
+    const { older: _older, lane: _lane, ...saved } = calendarCheckpointSchema.parse({ version: 1, calendarId: 'primary', pastDays: 365, futureDays: 120, window: { from: '2025-12-09T00:00:00Z', to: '2027-04-08T00:00:00Z' }, phase: 'incremental', pageToken: null, syncToken: 's', completedAt: null, lastSuccessAt: null, resets: 0, timeZone: null });
+    expect(calendarCheckpointSchema.parse(saved)).toMatchObject({ older: { before: null, complete: false, pageToken: null }, lane: 'window' });
+    const { older: _mail, ...mailSaved } = newMailCheckpoint(90);
+    expect(mailCheckpointSchema.parse(mailSaved).older).toEqual({ before: null, pageToken: null, pages: 0, complete: false, completedAt: null, oldestAt: null, restarts: 0 });
   });
 });

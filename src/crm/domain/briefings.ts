@@ -194,7 +194,11 @@ export function getBriefing(ctx: Ctx, scope: AccessScope, subject: Subject, meet
 }
 
 /** Queue a deduplicated briefing job for this caller's exact scope. Nothing runs now. */
-export function requestBriefing(ctx: Ctx, scope: AccessScope, subject: Subject, meetingId: string | null) {
+/**
+ * Queue a briefing. Briefings run soonest first: the schedule's by their meeting's start, and one
+ * the person asks for at once, so it never waits for the night (see `aiWindow`).
+ */
+export function requestBriefing(ctx: Ctx, scope: AccessScope, subject: Subject, meetingId: string | null, origin: 'user' | 'schedule' = 'user') {
   const name = subject.kind === 'person' ? personRef(ctx, scope, subject.id) : organizationRef(ctx, scope, subject.id);
   if (!name) throw new AppError('not_found', 'That record is no longer available');
   const evidence = gatherEvidence(ctx, scope, subject, meetingId);
@@ -207,8 +211,8 @@ export function requestBriefing(ctx: Ctx, scope: AccessScope, subject: Subject, 
   const time = iso(ctx);
   ctx.db.run(
     `INSERT INTO work_items (id, created_at, updated_at, kind, source_key, dedupe_key, state, attempts, priority, payload, last_error) VALUES (?, ?, ?, 'briefing', 'briefings', ?, 'pending', 0, ?, ?, NULL)
-     ON CONFLICT(dedupe_key) DO UPDATE SET state = 'pending', attempts = 0, payload = excluded.payload, updated_at = excluded.updated_at`,
-    newId(), time, time, dedupe, evidence.meeting?.at ?? time,
+     ON CONFLICT(dedupe_key) DO UPDATE SET state = 'pending', attempts = 0, payload = excluded.payload, updated_at = excluded.updated_at, priority = MIN(work_items.priority, excluded.priority)`,
+    newId(), time, time, dedupe, origin === 'user' ? time : evidence.meeting?.at ?? time,
     JSON.stringify({ subject, meetingId: evidence.meeting?.id ?? meetingId, scope: payloadScope(scope) }));
   const job = ctx.db.get<{ id: string }>('SELECT id FROM work_items WHERE dedupe_key = ?', dedupe)!;
   return { jobId: job.id, availability: 'queued' as const };
@@ -249,9 +253,10 @@ export function runnable(item: PayloadScope, runner: AccessScope) {
   if (runner.kind === 'owner') return true;
   return item.kind === 'sources' && item.sources.length > 0 && item.sources.every((source) => runner.sources.has(source));
 }
-function runnableBriefings(ctx: Ctx, runner: AccessScope, limit: number) {
+/** `before`: only briefings due before then (a meeting's start, or when one was asked for). */
+function runnableBriefings(ctx: Ctx, runner: AccessScope, limit: number, before: string | null = null) {
   const out: { id: string; attempts: number; payload: z.infer<typeof payloadSchema> }[] = [];
-  for (const row of ctx.db.all<{ id: string; payload: string; attempts: number }>("SELECT id, payload, attempts FROM work_items WHERE kind = 'briefing' AND dedupe_key NOT LIKE 'profile:%' AND state = 'pending' ORDER BY priority ASC, id LIMIT 200")) {
+  for (const row of ctx.db.all<{ id: string; payload: string; attempts: number }>(`SELECT id, payload, attempts FROM work_items WHERE kind = 'briefing' AND dedupe_key NOT LIKE 'profile:%' AND state = 'pending'${before ? ' AND priority < ?' : ''} ORDER BY priority ASC, id LIMIT 200`, ...(before ? [before] : []))) {
     const parsed = payloadSchema.safeParse(JSON.parse(row.payload));
     if (!parsed.success || !runnable(parsed.data.scope, runner)) continue;
     out.push({ id: row.id, attempts: row.attempts, payload: parsed.data });
@@ -260,8 +265,8 @@ function runnableBriefings(ctx: Ctx, runner: AccessScope, limit: number) {
   return out;
 }
 /** A queued briefing this runner may process. Owner-scope and wider items wait for the owner. */
-export function hasRunnableBriefing(ctx: Ctx, runner: AccessScope) {
-  return aiAllowed(ctx) && runnableBriefings(ctx, runner, 1).length > 0;
+export function hasRunnableBriefing(ctx: Ctx, runner: AccessScope, before: string | null = null) {
+  return aiAllowed(ctx) && runnableBriefings(ctx, runner, 1, before).length > 0;
 }
 
 const payloadSchema = z.object({
@@ -276,9 +281,9 @@ const payloadSchema = z.object({
  * only items queued under its own sources. A chat's scope is rechecked first:
  * revoked access cancels the job.
  */
-export async function generateOneBriefing(ctx: Ctx, invocation: Pick<AppInvocation, 'capability'>, runner: AccessScope): Promise<{ processed: number; more: boolean; summary: string }> {
+export async function generateOneBriefing(ctx: Ctx, invocation: Pick<AppInvocation, 'capability'>, runner: AccessScope, before: string | null = null): Promise<{ processed: number; more: boolean; summary: string }> {
   if (!aiAllowed(ctx)) return { processed: 0, more: false, summary: 'Extraction is off' };
-  const items = runnableBriefings(ctx, runner, 2);
+  const items = runnableBriefings(ctx, runner, 2, before);
   const item = items[0];
   if (!item) return { processed: 0, more: false, summary: 'No briefings waiting' };
   const payload = item.payload;
@@ -354,7 +359,7 @@ export function scheduleUpcomingBriefings(ctx: Ctx, runner: AccessScope, limit =
     const prior = ctx.db.get<{ state: string }>('SELECT state FROM work_items WHERE dedupe_key = ?', dedupeKey({ kind: 'person', id: row.person_id }, row.interaction_id, fingerprint));
     if (prior?.state === 'failed') continue;
     try {
-      const result = requestBriefing(ctx, runner, { kind: 'person', id: row.person_id }, row.interaction_id);
+      const result = requestBriefing(ctx, runner, { kind: 'person', id: row.person_id }, row.interaction_id, 'schedule');
       if (result.availability === 'queued') queued++;
     } catch (error) {
       if ((error as AppError)?.code !== 'not_found') throw error;

@@ -2,10 +2,11 @@ import { AppError } from '../../lib/contract.js';
 import { accountSource, redact, type AccessScope, type JobRecord } from '../../lib/data.js';
 import type { AppInvocation } from '../../lib/contract.js';
 import {
-  calendarSyncStep, gmailSyncStep, newCalendarCheckpoint, type CalendarCheckpoint, type MailCheckpoint, type MailHeaders,
+  HEADERS_ONLY, calendarSyncStep, gmailSyncStep, newCalendarCheckpoint, type CalendarCheckpoint, type MailCheckpoint, type MailHeaders,
 } from '../../lib/sources.js';
 import { z } from 'zod/v3';
 import { iso, type Ctx } from './context.js';
+import { AI_RUN_NOW_KEY, aiWindow, aiWorkWaiting, type AiWindow } from './ai.js';
 import { extractionSetting } from './coverage.js';
 import { applyRulesToInteraction, linkRuleBatch } from './attribution.js';
 import { generateOneBriefing, hasRunnableBriefing, scheduleUpcomingBriefings } from './briefings.js';
@@ -35,6 +36,21 @@ export const MAIL_QUERY = 'in:sent OR (to:me -category:promotions -category:soci
 const BULK_LABELS = new Set(['CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'CATEGORY_FORUMS', 'SPAM', 'TRASH', 'DRAFT']);
 
 export type JobKind = 'mail' | 'calendar' | 'enrich' | 'briefing' | 'attribute';
+const JOB_KINDS: JobKind[] = ['mail', 'calendar', 'enrich', 'briefing', 'attribute'];
+
+/**
+ * Older history: once an account's window is in, CRM keeps reading back to the start of the
+ * mailbox and calendar. Mail before the window is read from its headers alone (who, when and the
+ * subject), enough for who you've written to, how often and when, without storing old bodies.
+ * On unless the owner turns it off for that account.
+ */
+const olderKey = (account: string, kind: 'mail' | 'calendar') => `source.older.${kind}:${account}`;
+export function olderHistory(ctx: Ctx, account: string, kind: 'mail' | 'calendar') {
+  return ctx.settings.get(olderKey(account, kind), z.boolean(), true);
+}
+export function setOlderHistory(ctx: Ctx, account: string, kind: 'mail' | 'calendar', on: boolean) {
+  ctx.settings.set(olderKey(account, kind), on);
+}
 type Access = NonNullable<AppInvocation['access']>;
 
 /** Remember setup for a granted account the first time it is seen. Choices are the owner's. */
@@ -95,16 +111,22 @@ export interface StepSummary { ran: { kind: string; source: string } | null; mor
 export async function backgroundStep(ctx: Ctx, invocation: AppInvocation, options: { scope: AccessScope; sources: ReadonlySet<string>; accounts: Access['accounts']; automaticOnly: boolean; kinds?: JobKind[]; only?: string }): Promise<StepSummary> {
   ctx.jobs.recover();
   ensureJobs(ctx, options.accounts, { automaticOnly: options.automaticOnly });
+  // Outside the AI window only what can't wait for the night runs: briefings due before it ends
+  // and profiles the person asked for. Extraction waits. "Run now" holds until the queue is empty.
+  const ai = aiWindow(ctx);
+  if (ai.reason === 'run_now' && !aiWorkWaiting(ctx)) ctx.settings.remove(AI_RUN_NOW_KEY);
+  const before = ai.open ? null : ai.cutoff;
   // Briefings and profiles share one queue. A runner reaches it only when an item inside its own scope is waiting.
-  const allowed = new Set([...options.sources, ...(hasRunnableBriefing(ctx, options.scope) || hasRunnableProfile(ctx, options.scope) ? ['briefings'] : [])]);
+  const allowed = new Set([...options.sources, ...(hasRunnableBriefing(ctx, options.scope, before) || hasRunnableProfile(ctx, options.scope, !ai.open) ? ['briefings'] : [])]);
+  const kinds = ai.open ? options.kinds : (options.kinds ?? JOB_KINDS).filter((kind) => kind !== 'enrich');
   if (options.only) { const job = ctx.jobs.list().find((item) => item.sourceKey === options.only && item.state === 'pending'); if (job) ctx.jobs.wake(job.id); }
   const job = options.only
-    ? ctx.jobs.list().filter((item) => item.sourceKey === options.only && item.state === 'pending' && (!options.kinds || options.kinds.includes(item.kind as JobKind))).sort((a, b) => (a.lastRunAt ?? '').localeCompare(b.lastRunAt ?? ''))[0] ?? null
-    : ctx.jobs.next(iso(ctx), { sources: allowed, kinds: options.kinds });
+    ? ctx.jobs.list().filter((item) => item.sourceKey === options.only && item.state === 'pending' && (!kinds || kinds.includes(item.kind as JobKind))).sort((a, b) => (a.lastRunAt ?? '').localeCompare(b.lastRunAt ?? ''))[0] ?? null
+    : ctx.jobs.next(iso(ctx), { sources: allowed, kinds });
   if (!job) return { ran: null, more: false, summary: 'Nothing is due' };
   ctx.jobs.claim(job.id);
   try {
-    const outcome = await runJob(ctx, invocation, job, options.accounts, options.scope);
+    const outcome = await runJob(ctx, invocation, job, options.accounts, options.scope, ai);
     ctx.jobs.finish(job.id, { more: outcome.more, idleMs: IDLE_MS, now: ctx.now() });
     return { ran: { kind: job.kind, source: job.sourceKey }, more: outcome.more, summary: outcome.summary };
   } catch (error) {
@@ -121,7 +143,7 @@ export async function backgroundStep(ctx: Ctx, invocation: AppInvocation, option
   }
 }
 
-async function runJob(ctx: Ctx, invocation: AppInvocation, job: JobRecord, accounts: Access['accounts'], scope: AccessScope): Promise<{ more: boolean; summary: string }> {
+async function runJob(ctx: Ctx, invocation: AppInvocation, job: JobRecord, accounts: Access['accounts'], scope: AccessScope, ai: AiWindow): Promise<{ more: boolean; summary: string }> {
   const deadline = Math.min(Date.now() + STEP_BUDGET_MS, invocation.deadline - 5_000);
   switch (job.kind) {
     case 'mail': return mailStep(ctx, invocation, job.sourceKey.slice(8), accounts, deadline, scope);
@@ -129,9 +151,10 @@ async function runJob(ctx: Ctx, invocation: AppInvocation, job: JobRecord, accou
     case 'enrich': return extractOne(ctx, invocation, new Set([job.sourceKey]), scope);
     case 'briefing': {
       // A meeting briefing is time-bound, so it goes first. A profile runs when no briefing is waiting.
-      const briefing = await generateOneBriefing(ctx, invocation, scope);
-      if (briefing.processed || briefing.summary !== 'No briefings waiting') return { more: briefing.more || hasRunnableProfile(ctx, scope), summary: briefing.summary };
-      const profile = await generateOneProfile(ctx, invocation, scope);
+      const before = ai.open ? null : ai.cutoff;
+      const briefing = await generateOneBriefing(ctx, invocation, scope, before);
+      if (briefing.processed || briefing.summary !== 'No briefings waiting') return { more: briefing.more || hasRunnableProfile(ctx, scope, !ai.open), summary: briefing.summary };
+      const profile = await generateOneProfile(ctx, invocation, scope, !ai.open);
       return { more: profile.more, summary: profile.summary };
     }
     case 'attribute': {
@@ -174,8 +197,8 @@ async function mailStep(ctx: Ctx, invocation: AppInvocation, account: string, ac
   const pending = new Set<string>();
   const result = await gmailSyncStep({
     invocation, account, binding: binding(accounts, account, 'mail'), checkpoint, windowDays: setup.historyDays, query: MAIL_QUERY, deadline,
-    now: () => ctx.now(),
-    seen: (id) => pending.has(id) || ctx.mailIndex.seen(account, id),
+    now: () => ctx.now(), older: olderHistory(ctx, account, 'mail'),
+    seen: (id, fully) => pending.has(id) || ctx.mailIndex.seen(account, id, fully),
     relevant: (headers: MailHeaders) => {
       if (headers.labelIds.some((label) => BULK_LABELS.has(label))) return false;
       if (headers.labelIds.includes('SENT')) return true;
@@ -194,7 +217,18 @@ async function mailStep(ctx: Ctx, invocation: AppInvocation, account: string, ac
         ctx.mailIndex.record(account, message.id, message.threadId, outcome.outcome, { receivedAt: message.receivedAt, digest: message.digest });
       });
     },
-    skip: (id, threadId) => { pending.add(id); writes.push(() => ctx.mailIndex.record(account, id, threadId, 'skipped')); },
+    // Older mail, from its headers alone: people and timelines, never extraction.
+    ingestHeaders: (message) => {
+      pending.add(message.id);
+      writes.push(() => {
+        if (message.sent && message.from) { rememberOwnerAddress(ctx, message.from.address); owner.add(message.from.normalized.toLowerCase()); }
+        const outcome = ingestMail(ctx, source, message, owner, { older: true });
+        for (const person of outcome.persons) persons.add(person);
+        if (outcome.interactionId && outcome.outcome === 'kept') for (const org of applyRulesToInteraction(ctx, outcome.interactionId)) organizations.add(org);
+        ctx.mailIndex.record(account, message.id, message.threadId, outcome.outcome, { receivedAt: message.receivedAt, digest: message.digest });
+      });
+    },
+    skip: (id, threadId, headersOnly) => { pending.add(id); writes.push(() => ctx.mailIndex.record(account, id, threadId, 'skipped', headersOnly ? { digest: HEADERS_ONLY } : {})); },
     removed: (id) => writes.push(() => {
       for (const person of markUnavailable(ctx, source, id)) persons.add(person);
       ctx.mailIndex.record(account, id, id, 'removed');
@@ -209,7 +243,7 @@ async function mailStep(ctx: Ctx, invocation: AppInvocation, account: string, ac
     scheduleUpcomingBriefings(ctx, scope);
     scheduleKeyProfiles(ctx, scope);
     touch(ctx, source);
-    const parts = [result.lane === 'profile' ? 'Found the mailbox position' : `Read ${result.read} message${result.read === 1 ? '' : 's'}`, result.skipped ? `left out ${result.skipped}` : '', result.removed ? `${result.removed} no longer available` : '', result.unreadable ? `set aside ${result.unreadable} Ri couldn't read` : '', extracted ? `${extracted} queued for extraction` : ''].filter(Boolean);
+    const parts = [result.lane === 'profile' ? 'Found the mailbox position' : result.lane === 'older' ? `Read ${result.read} older message${result.read === 1 ? '' : 's'} by their headers` : `Read ${result.read} message${result.read === 1 ? '' : 's'}`, result.skipped ? `left out ${result.skipped}` : '', result.removed ? `${result.removed} no longer available` : '', result.unreadable ? `set aside ${result.unreadable} Ri couldn't read` : '', extracted ? `${extracted} queued for extraction` : ''].filter(Boolean);
     return { more: result.more, summary: parts.join(', ') };
   });
 }
@@ -231,7 +265,7 @@ async function calendarStep(ctx: Ctx, invocation: AppInvocation, account: string
   const checkpoint = map[calendarId] ?? newCalendarCheckpoint(calendarId, setup.historyDays, CALENDAR_FUTURE_DAYS, ctx.now());
   const writes: (() => void)[] = [];
   const result = await calendarSyncStep({
-    invocation, account, binding: binding(accounts, account, 'calendar'), checkpoint, now: () => ctx.now(),
+    invocation, account, binding: binding(accounts, account, 'calendar'), checkpoint, now: () => ctx.now(), older: olderHistory(ctx, account, 'calendar'),
     ingest: (event) => { writes.push(() => { for (const person of ingestEvent(ctx, source, calendarId, event, checkpoint.timeZone).persons) persons.add(person); }); },
   });
   return ctx.db.tx(() => {

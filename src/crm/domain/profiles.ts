@@ -166,9 +166,10 @@ const payloadSchema = z.object({
   origin: z.enum(['user', 'schedule']),
   scope: z.union([z.object({ kind: z.literal('owner') }), z.object({ kind: z.literal('sources'), sources: z.array(z.string()), scopeRef: z.string().nullable(), actorId: z.string() })]),
 });
-function runnableProfiles(ctx: Ctx, runner: AccessScope, limit: number) {
+/** `askedOnly`: only profiles the person asked for, which are queued first with priority '0'. */
+function runnableProfiles(ctx: Ctx, runner: AccessScope, limit: number, askedOnly = false) {
   const out: { id: string; attempts: number; payload: z.infer<typeof payloadSchema> }[] = [];
-  for (const row of ctx.db.all<{ id: string; payload: string; attempts: number }>("SELECT id, payload, attempts FROM work_items WHERE kind = 'briefing' AND dedupe_key LIKE 'profile:%' AND state = 'pending' ORDER BY priority ASC, id LIMIT 200")) {
+  for (const row of ctx.db.all<{ id: string; payload: string; attempts: number }>(`SELECT id, payload, attempts FROM work_items WHERE kind = 'briefing' AND dedupe_key LIKE 'profile:%' AND state = 'pending'${askedOnly ? " AND priority = '0'" : ''} ORDER BY priority ASC, id LIMIT 200`)) {
     const parsed = payloadSchema.safeParse(JSON.parse(row.payload));
     if (!parsed.success || !runnable(parsed.data.scope as PayloadScope, runner)) continue;
     out.push({ id: row.id, attempts: row.attempts, payload: parsed.data });
@@ -176,8 +177,8 @@ function runnableProfiles(ctx: Ctx, runner: AccessScope, limit: number) {
   }
   return out;
 }
-export function hasRunnableProfile(ctx: Ctx, runner: AccessScope) {
-  return aiAllowed(ctx) && runnableProfiles(ctx, runner, 1).length > 0;
+export function hasRunnableProfile(ctx: Ctx, runner: AccessScope, askedOnly = false) {
+  return aiAllowed(ctx) && runnableProfiles(ctx, runner, 1, askedOnly).length > 0;
 }
 
 const generatedSchema = z.object({
@@ -231,9 +232,9 @@ export function profileFromModel(text: string, ids: Map<string, { evidenceIds: s
 }
 
 /** Generate one queued profile this runner may process, under the scope it was requested for. */
-export async function generateOneProfile(ctx: Ctx, invocation: Pick<AppInvocation, 'capability'>, runner: AccessScope): Promise<{ processed: number; more: boolean; summary: string }> {
+export async function generateOneProfile(ctx: Ctx, invocation: Pick<AppInvocation, 'capability'>, runner: AccessScope, askedOnly = false): Promise<{ processed: number; more: boolean; summary: string }> {
   if (!aiAllowed(ctx)) return { processed: 0, more: false, summary: 'Extraction is off' };
-  const items = runnableProfiles(ctx, runner, 2);
+  const items = runnableProfiles(ctx, runner, 2, askedOnly);
   const item = items[0];
   if (!item) return { processed: 0, more: false, summary: 'No profiles waiting' };
   const payload = item.payload;

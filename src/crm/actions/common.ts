@@ -8,6 +8,7 @@ import { dataRevision, isAccountSource, touch } from '../domain/scope.js';
 import { describeViewContext, viewContextSchema } from '../domain/context-packets.js';
 import { configureSource, deleteSourceData, listSources, pauseSource, saveCollection, setExtraction } from '../domain/sources.js';
 import { backgroundStep, type JobKind } from '../domain/sync.js';
+import { aiTimingSchema, aiWorkWaiting, runAiNow, setAiTiming } from '../domain/ai.js';
 import { listExclusions, saveExclusion } from '../domain/exclusions.js';
 import { applyImport, previewImport } from '../domain/imports/import.js';
 import { exportPart, EXPORT_TABLES } from '../domain/export.js';
@@ -118,19 +119,19 @@ export const commonActions = [
   }),
   action({
     name: 'list_sources',
-    description: 'Per granted account: kind, granted and automatic state, status, coverage, history range, last success, pending and failed counts and a redacted last error. Also imports, extraction state, held failures, excluded senders, large events and open identity reviews.',
+    description: 'Per granted account: kind, granted and automatic state, status, coverage, history range, older history (on or off, how far back so far, done), last success, pending and failed counts and a redacted last error. Also imports, extraction state and when its AI runs, held failures, excluded senders, large events and open identity reviews.',
     input: z.object({}).strict(),
     output: z.object({
-      accounts: z.array(z.object({ account: z.string(), source: z.string(), kind: z.enum(['mail', 'calendar']), label: z.string().max(300), granted: z.boolean(), automatic: z.boolean(), status: z.string().max(30), coverage: z.object({ from: z.string().nullable(), to: z.string().nullable(), partial: z.boolean() }).strict(), historyDays: z.number().int(), calendars: z.array(z.string()), paused: z.boolean(), lastSuccessAt: z.string().nullable(), pending: z.number().int(), failed: z.number().int(), lastError: z.string().max(300).nullable(), records: z.number().int(), setAside: z.object({ count: z.number().int(), reason: z.string().max(300).nullable() }).strict() }).strict()).max(40),
+      accounts: z.array(z.object({ account: z.string(), source: z.string(), kind: z.enum(['mail', 'calendar']), label: z.string().max(300), granted: z.boolean(), automatic: z.boolean(), status: z.string().max(30), coverage: z.object({ from: z.string().nullable(), to: z.string().nullable(), partial: z.boolean() }).strict(), historyDays: z.number().int(), calendars: z.array(z.string()), paused: z.boolean(), older: z.object({ on: z.boolean(), started: z.boolean(), complete: z.boolean(), from: z.string().nullable() }).strict(), lastSuccessAt: z.string().nullable(), pending: z.number().int(), failed: z.number().int(), lastError: z.string().max(300).nullable(), records: z.number().int(), setAside: z.object({ count: z.number().int(), reason: z.string().max(300).nullable() }).strict() }).strict()).max(40),
       imports: z.array(z.object({ id: z.string(), source: z.string(), label: z.string().max(300), format: z.string(), fileName: z.string().max(200), counts: z.record(z.string(), z.number()), importedAt: z.string() }).strict()).max(50),
-      extraction: z.object({ enabled: z.boolean(), status: z.enum(['off', 'on', 'paused', 'unavailable']), reason: z.string().nullable(), updatedAt: z.string().nullable(), pending: z.number().int(), failed: z.number().int(), briefingsPending: z.number().int() }).strict(),
+      extraction: z.object({ enabled: z.boolean(), status: z.enum(['off', 'on', 'paused', 'unavailable']), reason: z.string().nullable(), updatedAt: z.string().nullable(), pending: z.number().int(), failed: z.number().int(), briefingsPending: z.number().int(), timing: aiTimingSchema, window: z.object({ open: z.boolean(), reason: z.enum(['anytime', 'run_now', 'overnight', 'waiting']), nightStarts: z.string() }).strict() }).strict(),
       failedItems: z.array(z.object({ id: z.string(), kind: z.string(), reason: z.string().max(300), at: z.string(), source: z.string().max(300) }).strict()).max(10),
       exclusions: z.object({ bulk: z.number().int(), excluded: z.number().int(), included: z.number().int(), suppressed: z.number().int() }).strict(),
       largeEvents: z.number().int(), incomingOnly: z.number().int(), identityReviews: z.number().int(),
       collections: z.array(z.object({ key: z.string(), label: z.string().max(120) }).strict()).max(50), scopes: z.number().int(),
     }).strict(),
     audience: ['user'], effect: 'read', retry: 'read_safe', errors: READ_ERRORS, visibility: 'app',
-    examples: [{ input: {}, output: { accounts: [{ account: 'fixture-personal', source: 'account:fixture-personal', kind: 'mail', label: 'Personal Gmail', granted: true, automatic: true, status: 'ready', coverage: { from: '2026-07-17T15:12:00.000Z', to: T.now, partial: false }, historyDays: 90, calendars: [], paused: false, lastSuccessAt: T.now, pending: 0, failed: 0, lastError: null, records: 8, setAside: { count: 0, reason: null } }], imports: [], extraction: { enabled: false, status: 'off', reason: null, updatedAt: null, pending: 0, failed: 0, briefingsPending: 0 }, failedItems: [], exclusions: { bulk: 1, excluded: 0, included: 0, suppressed: 0 }, largeEvents: 1, incomingOnly: 0, identityReviews: 1, collections: [{ key: 'manual', label: 'Your records' }], scopes: 0 } }],
+    examples: [{ input: {}, output: { accounts: [{ account: 'fixture-personal', source: 'account:fixture-personal', kind: 'mail', label: 'Personal Gmail', granted: true, automatic: true, status: 'ready', coverage: { from: '2026-07-17T15:12:00.000Z', to: T.now, partial: false }, historyDays: 90, calendars: [], paused: false, older: { on: true, started: true, complete: false, from: '2024-03-02T09:14:00.000Z' }, lastSuccessAt: T.now, pending: 0, failed: 0, lastError: null, records: 8, setAside: { count: 0, reason: null } }], imports: [], extraction: { enabled: false, status: 'off', reason: null, updatedAt: null, pending: 0, failed: 0, briefingsPending: 0, timing: 'overnight', window: { open: false, reason: 'waiting', nightStarts: '2026-10-16T06:00:00.000Z' } }, failedItems: [], exclusions: { bulk: 1, excluded: 0, included: 0, suppressed: 0 }, largeEvents: 1, incomingOnly: 0, identityReviews: 1, collections: [{ key: 'manual', label: 'Your records' }], scopes: 0 } }],
     handler(_input, invocation) {
       const c = ctx(); requireOwner(readScope(invocation));
       return listSources(c, accessOf(invocation)) as never;
@@ -138,14 +139,14 @@ export const commonActions = [
   }),
   action({
     name: 'configure_source',
-    description: 'Choose an account\'s history range (30, 90 or 365 days) and, for calendars, which calendars to read. A wider range resumes older backfill only. Never reads a whole mailbox.',
-    input: z.object({ sourceAccount: z.string().min(1).max(ACCOUNT_NAME_MAX), kind: z.enum(['mail', 'calendar']), historyDays: z.union([z.literal(30), z.literal(90), z.literal(365)]).optional(), calendars: z.array(z.string().min(1).max(1024)).max(20).optional() }).strict(),
-    output: z.object({ status: z.literal('saved'), historyDays: z.number().int(), calendars: z.array(z.string()) }).strict(),
+    description: 'Choose an account\'s history range (30, 90 or 365 days of full messages and meetings), whether to read its older history (mail before the range from headers alone: who, when and the subject, and every earlier meeting), and, for calendars, which calendars to read. A wider range reads full messages for the older range.',
+    input: z.object({ sourceAccount: z.string().min(1).max(ACCOUNT_NAME_MAX), kind: z.enum(['mail', 'calendar']), historyDays: z.union([z.literal(30), z.literal(90), z.literal(365)]).optional(), olderHistory: z.boolean().optional(), calendars: z.array(z.string().min(1).max(1024)).max(20).optional() }).strict(),
+    output: z.object({ status: z.literal('saved'), historyDays: z.number().int(), olderHistory: z.boolean(), calendars: z.array(z.string()) }).strict(),
     audience: ['user'], effect: 'app_write', retry: 'idempotent', errors: WRITE_ERRORS, visibility: 'app',
-    examples: [{ input: { sourceAccount: 'fixture-personal', kind: 'mail', historyDays: 365 }, output: { status: 'saved', historyDays: 365, calendars: [] } }],
+    examples: [{ input: { sourceAccount: 'fixture-personal', kind: 'mail', historyDays: 365 }, output: { status: 'saved', historyDays: 365, olderHistory: true, calendars: [] } }],
     handler(input, invocation) {
       const c = ctx(); requireOwner(writeScope(invocation));
-      return c.mutate(invocation, 'configure_source', input, () => { const result = configureSource(c, accessOf(invocation), withAccount(input)); return { status: 'saved' as const, historyDays: result.historyDays, calendars: result.calendars }; });
+      return c.mutate(invocation, 'configure_source', input, () => { const result = configureSource(c, accessOf(invocation), withAccount(input)); return { status: 'saved' as const, historyDays: result.historyDays, olderHistory: result.olderHistory, calendars: result.calendars }; });
     },
   }),
   action({
@@ -182,6 +183,30 @@ export const commonActions = [
     handler(input, invocation) {
       const c = ctx(); requireOwner(writeScope(invocation));
       return c.mutate(invocation, 'set_extraction', input, () => { const setting = setExtraction(c, input.enabled); return { status: setting.status, enabled: setting.enabled }; });
+    },
+  }),
+  action({
+    name: 'set_ai_timing',
+    description: 'Choose when relationship extraction, profiles and briefings use Ri\'s AI, which runs on the person\'s Claude subscription: overnight (midnight to 6 am on this computer, the default) or anytime. Overnight, what can\'t wait still runs right away: anything the person asks for and briefings for meetings before the night is over.',
+    input: z.object({ timing: aiTimingSchema }).strict(),
+    output: z.object({ status: z.literal('saved'), timing: aiTimingSchema }).strict(),
+    audience: ['user'], effect: 'app_write', retry: 'idempotent', errors: WRITE_ERRORS, visibility: 'app',
+    examples: [{ input: { timing: 'anytime' }, output: { status: 'saved', timing: 'anytime' } }],
+    handler(input, invocation) {
+      const c = ctx(); requireOwner(writeScope(invocation));
+      return c.mutate(invocation, 'set_ai_timing', input, () => { setAiTiming(c, input.timing); return { status: 'saved' as const, timing: input.timing }; });
+    },
+  }),
+  action({
+    name: 'run_ai_now',
+    description: 'Run the AI work waiting for the night now (extraction, profiles and briefings), then go back to waiting for the night once nothing is left. The next scheduled update starts it, within five minutes.',
+    input: z.object({}).strict(),
+    output: z.object({ status: z.literal('saved'), waiting: z.number().int() }).strict(),
+    audience: ['user'], effect: 'app_write', retry: 'idempotent', errors: WRITE_ERRORS, visibility: 'app',
+    examples: [{ input: {}, output: { status: 'saved', waiting: 12 } }],
+    handler(input, invocation) {
+      const c = ctx(); requireOwner(writeScope(invocation));
+      return c.mutate(invocation, 'run_ai_now', input, () => { runAiNow(c); return { status: 'saved' as const, waiting: aiWorkWaiting(c) }; });
     },
   }),
   action({

@@ -279,6 +279,20 @@ The service definition: through `ff47742` only `serve --install` wrote the launc
 
 ## Evidence
 
+December 9, 2026, core 0.2.16 (CRM `v0.2.7`):
+- **All of your history, not only the last 90 days.** Once the window's full messages are in, CRM reads everything older, with no AI:
+  - Mail is read by its headers alone (who, when, subject) from Gmail's metadata, walking back with `before:` from the window's start. No message text is fetched or stored, and nothing is queued for extraction.
+  - Old mail adds people you wrote to or answered, and people already in CRM. Old mail from strangers is left out, not raised for review. Bulk labels and no-reply senders are left out as before.
+  - Calendar scans every event before the window, with no start date. Small meetings add their people; large ones are left out as before.
+  - Widening the history range fills in the full text of mail first read by its headers.
+  - A page token Gmail or Calendar no longer takes restarts the walk from its start; nothing is read twice.
+  - Each account has an "Older history" choice on Sources, on by default. Accounts imported before this start the walk on their next update.
+- **AI work waits for the night by default.** Ri runs it on your Claude subscription, so extraction, profiles and briefings run from midnight to 6 am on Ri's computer. What can't wait runs right away: anything you ask for, and briefings for meetings before the night is over.
+  - "Run now" runs what's waiting, then goes back to overnight when the queue is empty or the night starts.
+  - "When AI runs" on Sources chooses Overnight or Anytime.
+  - Sync itself still checks every five minutes, day and night; only AI waits.
+- Tests: `test/sync.test.ts` "older history" (6) and `test/ai-timing.test.ts` (6). The timing tests also pass with `TZ` set to Asia/Tokyo, Pacific/Auckland, America/Los_Angeles and UTC. `pnpm typecheck`, `pnpm test` (176) and `pnpm test:host` (5) pass. The Sources screen was checked in the fictional preview. Not run: Ri itself.
+
 December 9, 2026, core 0.2.16 (CRM `v0.2.6`):
 - **No length caps on what Google hands out.** The mail and calendar checkpoints capped Google's page and sync tokens (4000), history ids (128), calendar ids (1024) and time zones (100). Google promises no length for these, so a longer one would have stopped the account the way Ri's 256-character attachment id cap did. They are checked for shape only now.
 - **Caps that stay, with their reasons in the code:**

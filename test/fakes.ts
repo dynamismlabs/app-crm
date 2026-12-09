@@ -27,6 +27,10 @@ export interface FakeOptions {
   failSyncOnce?: 404 | 410;
   /** Messages Ri can't read, failing as Ri 0.1.5 did on a long Gmail attachment id: its Zod issues as JSON. */
   unreadable?: Set<string>;
+  /** Page tokens of searches before a date (older history) that fail once with a 400, as an old token does. */
+  stalePageTokens?: Set<string>;
+  /** Calendar events per page of a scan by time. All in one page when unset. */
+  eventPageSize?: number;
 }
 /** Ri's message for a Gmail attachment id past its old 256-character bound, as CRM stored it (cut at 300 characters). */
 export const UNREADABLE_JSON = '[ { "code": "too_big", "maximum": 256, "type": "string", "inclusive": true, "exact": false, "message": "String must contain at most 256 character(s)", "path": [ "payload", "parts", 1, "body", "attachmentId" ] }, { "code": "too_big", "maximum": 256, "type": "string", "inclusive": true, "exact": false, "message": "Str';
@@ -44,10 +48,15 @@ export function fakeHost(accounts: Record<string, FakeAccount>, options: FakeOpt
     switch (name) {
       case 'gmail.get_profile': return { emailAddress: box!.email, historyId: '100' };
       case 'gmail.search_messages': {
-        const size = options.pageSize ?? 20;
+        // Like Gmail, after: and before: take epoch seconds.
+        const query = String(args.query ?? '');
+        const after = Number(/after:(\d+)/.exec(query)?.[1] ?? -Infinity), before = Number(/before:(\d+)/.exec(query)?.[1] ?? Infinity);
+        const matching = box!.mail.filter((mail) => { const at = Date.parse(mail.date) / 1000; return at > after && at < before; });
+        if (args.pageToken && /before:/.test(query) && options.stalePageTokens?.has(String(args.pageToken))) { options.stalePageTokens.delete(String(args.pageToken)); throw new AppError('app_failed', 'provider error 400', 400); }
+        const size = Math.min(options.pageSize ?? 20, Number(args.maxResults ?? Infinity));
         const start = args.pageToken ? Number(String(args.pageToken).slice(1)) : 0;
-        const slice = box!.mail.slice(start, start + size);
-        return { messages: slice.map((mail) => ({ id: mail.id, threadId: mail.threadId ?? mail.id })), ...(start + size < box!.mail.length ? { nextPageToken: `p${start + size}` } : {}) };
+        const slice = matching.slice(start, start + size);
+        return { messages: slice.map((mail) => ({ id: mail.id, threadId: mail.threadId ?? mail.id })), ...(start + size < matching.length ? { nextPageToken: `p${start + size}` } : {}) };
       }
       case 'gmail.list_history': {
         if (options.expireHistoryOnce && !expired) { expired = true; throw new AppError('not_found', 'History expired', 404); }
@@ -83,7 +92,13 @@ export function fakeHost(accounts: Record<string, FakeAccount>, options: FakeOpt
           const changes = box!.eventChanges?.[step] ?? [];
           return { events: changes.map(calendarEvent), nextSyncToken: `sync-${step + (changes.length ? 1 : 0)}`, calendarTimeZone: 'America/Denver' };
         }
-        return { events: (box!.events ?? []).map(calendarEvent), nextSyncToken: 'sync-0', calendarTimeZone: 'America/Denver' };
+        // A scan by time: events ending after timeMin and starting before timeMax, a page at a time.
+        const from = args.timeMin ? Date.parse(String(args.timeMin)) : -Infinity, to = args.timeMax ? Date.parse(String(args.timeMax)) : Infinity;
+        const inRange = (box!.events ?? []).filter((event) => Date.parse(event.end) > from && Date.parse(event.start) < to);
+        const size = options.eventPageSize ?? Infinity;
+        const start = args.pageToken ? Number(String(args.pageToken).slice(1)) : 0;
+        const slice = inRange.slice(start, start + size);
+        return { events: slice.map(calendarEvent), ...(start + size < inRange.length ? { nextPageToken: `e${start + size}` } : { nextSyncToken: 'sync-0' }), calendarTimeZone: 'America/Denver' };
       }
       case 'create_task': {
         if (options.failCreateTaskOnce && !createFailed) { createFailed = true; throw new AppError('busy', 'Ri is busy'); }

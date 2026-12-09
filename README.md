@@ -17,7 +17,7 @@ It runs on your Mac as its own app with its own data, and any assistant can use 
 - **The living profile** is a short cited summary rewritten from the previous one plus whatever arrived since. It needs Extract relationship context, never reads My read and never guesses private traits.
 - **Capture from chat**: tell an assistant "met Sarah at dinner, she is raising a seed round" and it lands on Sarah as a note in your words.
 - **Companies**, **Follow-ups** (I owe, Waiting on, Suggestions, one Ri task per follow-up) and optional **Pipelines**.
-- **Sources** keeps account updates, history range, coverage, imports, the Extract switch, identity review, excluded senders, collections and export together.
+- **Sources** keeps account updates, history range, older history, coverage, imports, the Extract switch and when AI runs, identity review, excluded senders, collections and export together.
 
 ## In an assistant
 
@@ -31,7 +31,7 @@ The whole app works inside a host that supports MCP Apps: `open_crm` can open at
 
 ## Your accounts
 
-In CRM's Settings (in the browser, or from Settings inside an assistant's view), under "Your accounts through Ri", connect Ri once and choose in Ri which accounts and tools CRM may use. CRM's job ("Update from your accounts", every five minutes) reads them on its own: Gmail and Calendar, read only, through Ri. Nothing is sent or changed. Relationship extraction, briefings and profiles use Ri's model only when you turn Extract on.
+In CRM's Settings (in the browser, or from Settings inside an assistant's view), under "Your accounts through Ri", connect Ri once and choose in Ri which accounts and tools CRM may use. CRM's job ("Update from your accounts", every five minutes) reads them on its own: Gmail and Calendar, read only, through Ri. Nothing is sent or changed. It reads full messages for the history range you choose (90 days by default), then everything older by its headers alone (who, when, subject), and every earlier meeting. Relationship extraction, briefings and profiles use Ri's model only when you turn Extract on, and by default they wait for the night (midnight to 6 am), except what you ask for and briefings for meetings before then. Sources has "Run now" and an Anytime setting.
 
 ## Run it
 

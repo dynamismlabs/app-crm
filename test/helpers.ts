@@ -9,6 +9,7 @@ import { application } from '../src/app.js';
 import { definition } from '../src/crm/actions.js';
 import { bindContext, ctx as crmContext, HUB_TOOLS, openContext, useContext } from '../src/crm/runtime.js';
 import type { Ctx } from '../src/crm/domain/context.js';
+import { AI_TIMING_KEY } from '../src/crm/domain/ai.js';
 
 /**
  * CRM's tests, on App Builder. Each test gets a disposable data directory
@@ -34,9 +35,15 @@ export const INSTANCE = '0194d7a0-0000-4000-8000-0000000000ff';
 export const clock = { now: new Date('2026-10-15T15:00:00.000Z') };
 export function advance(ms: number) { clock.now = new Date(clock.now.getTime() + ms); }
 
-export async function setup(options: { now?: string; realTime?: boolean } = {}): Promise<Ctx> {
+/**
+ * A fresh CRM on its own data. AI work runs at any hour here, so a test's outcome never depends on
+ * the clock or this computer's time zone. The overnight default has its own tests (`aiTiming: 'overnight'`).
+ */
+export async function setup(options: { now?: string; realTime?: boolean; aiTiming?: 'overnight' | 'anytime' } = {}): Promise<Ctx> {
   clock.now = new Date(options.now ?? '2026-10-15T15:00:00.000Z');
-  return open(tempDir(), options.realTime ? () => new Date() : () => clock.now);
+  const ctx = await open(tempDir(), options.realTime ? () => new Date() : () => clock.now);
+  if (options.aiTiming !== 'overnight') ctx.settings.set(AI_TIMING_KEY, options.aiTiming ?? 'anytime');
+  return ctx;
 }
 async function open(dataDir: string, now?: () => Date): Promise<Ctx> {
   const opened = await openNodePlatform(application, { dataDir, baseURL: 'http://127.0.0.1:4364', secret: 'test-secret-'.padEnd(64, 'x') });

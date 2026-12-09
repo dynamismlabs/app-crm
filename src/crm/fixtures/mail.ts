@@ -51,7 +51,12 @@ export function gmailMetadata(mail: FakeMail) {
     threadId: mail.threadId ?? mail.id,
     labelIds: mail.labels ?? (mail.sent ? ['SENT'] : ['INBOX']),
     snippet: mail.body.slice(0, 120),
-    headers: { From: mail.from, To: mail.to.join(', '), Subject: mail.subject, ...(mail.cc?.length ? { Cc: mail.cc.join(', ') } : {}) },
+    // The headers Ri's get_message keeps, under the names Gmail sends.
+    headers: {
+      From: mail.from, To: mail.to.join(', '), Subject: mail.subject, Date: new Date(mail.date).toUTCString(),
+      ...(mail.cc?.length ? { Cc: mail.cc.join(', ') } : {}), ...(mail.messageId ? { 'Message-ID': mail.messageId } : {}),
+      ...(mail.references?.length || mail.inReplyTo ? { References: [...(mail.references ?? []), ...(mail.inReplyTo ? [mail.inReplyTo] : [])].join(' ') } : {}),
+    },
   };
 }
 

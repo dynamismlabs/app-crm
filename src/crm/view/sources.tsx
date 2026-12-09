@@ -8,15 +8,29 @@ import { dayLabel, updatedLabel, zone } from './format.js';
 import { Failure, Loading, useSave, useCrm } from './shared.js';
 
 interface Sources {
-  accounts: { account: string; source: string; kind: 'mail' | 'calendar'; label: string; granted: boolean; automatic: boolean; status: string; coverage: { from: string | null; to: string | null; partial: boolean }; historyDays: number; calendars: string[]; paused: boolean; lastSuccessAt: string | null; pending: number; failed: number; lastError: string | null; records: number; setAside?: { count: number; reason: string | null } }[];
+  accounts: { account: string; source: string; kind: 'mail' | 'calendar'; label: string; granted: boolean; automatic: boolean; status: string; coverage: { from: string | null; to: string | null; partial: boolean }; historyDays: number; calendars: string[]; paused: boolean; older?: { on: boolean; started: boolean; complete: boolean; from: string | null }; lastSuccessAt: string | null; pending: number; failed: number; lastError: string | null; records: number; setAside?: { count: number; reason: string | null } }[];
   imports: { id: string; source: string; label: string; format: string; fileName: string; counts: Record<string, number>; importedAt: string }[];
-  extraction: { enabled: boolean; status: 'off' | 'on' | 'paused' | 'unavailable'; reason: string | null; pending: number; failed: number; briefingsPending: number };
+  extraction: { enabled: boolean; status: 'off' | 'on' | 'paused' | 'unavailable'; reason: string | null; pending: number; failed: number; briefingsPending: number; timing?: 'overnight' | 'anytime'; window?: { open: boolean; reason: 'anytime' | 'run_now' | 'overnight' | 'waiting'; nightStarts: string } };
   failedItems: { id: string; kind: string; reason: string; at: string; source: string }[];
   exclusions: { bulk: number; excluded: number; included: number; suppressed: number };
   largeEvents: number; incomingOnly: number; identityReviews: number;
   collections: { key: string; label: string }[]; scopes: number;
 }
 interface Review { id: string; revision: number; kind: 'person' | 'organization' | 'alias' | 'sender'; reason: string; summary: string; passage: string | null; evidenceIds: string[]; left: { id: string; name: string; detail: string | null }; right: { id: string; name: string; detail: string | null } | null; identifier: string | null }
+
+/** "Mar 2014", in the person's zone. */
+const monthYear = (instant: string) => new Date(instant).toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: zone });
+/** What the account's older history has reached, in words. */
+function olderLabel(item: Sources['accounts'][number]) {
+  const older = item.older;
+  if (!older) return null;
+  const mail = item.kind === 'mail';
+  if (!older.on) return 'Not read';
+  if (!older.started) return item.coverage.partial ? `Starts once the last ${item.historyDays} days are in` : 'Starts with the next update';
+  if (!older.complete) return mail ? (older.from ? `Who and when, back to ${monthYear(older.from)} so far` : 'Reading who and when') : 'Reading every earlier meeting';
+  if (!older.from) return mail ? 'Nothing older' : 'No earlier meetings';
+  return mail ? `Who and when, back to ${monthYear(older.from)}` : `Every meeting back to ${monthYear(older.from)}`;
+}
 
 export function SourcesView() {
   const ui = useCrm();
@@ -43,7 +57,9 @@ export function SourcesView() {
     kind: item.kind, granted: item.granted, automatic: item.automatic,
     status: (item.status === 'disconnected' ? 'reconnect' : item.status) as SourceAccount['status'],
     coverage: item.coverage.from ? { from: local(item.coverage.from)!, to: local(item.coverage.to ?? new Date().toISOString())!, partial: item.coverage.partial } : undefined,
-    historyDays: ([30, 90, 365].includes(item.historyDays) ? item.historyDays : 90) as HistoryDays, lastSuccessAt: item.lastSuccessAt, pending: item.pending, failed: item.failed, error: item.lastError,
+    historyDays: ([30, 90, 365].includes(item.historyDays) ? item.historyDays : 90) as HistoryDays, lastSuccessAt: item.lastSuccessAt,
+    historyLabel: item.kind === 'mail' ? `Full messages, last ${item.historyDays} days` : undefined,
+    older: item.older ? { on: item.older.on, label: olderLabel(item)!, choice: item.kind === 'mail' ? 'Who and when' : 'Every earlier meeting' } : null, pending: item.pending, failed: item.failed, error: item.lastError,
     notice: item.setAside?.count ? `Set aside ${item.setAside.count === 1 ? 'one message' : `${item.setAside.count} messages`} Ri couldn't read. The rest keep updating, and CRM tries ${item.setAside.count === 1 ? 'it' : 'them'} again later.${item.setAside.reason ? ` Latest reason: ${item.setAside.reason}` : ''}` : null,
   }));
   const source = (id: string) => id.split('|')[0]!;
@@ -62,7 +78,8 @@ export function SourcesView() {
         onContinue={async (id) => { const result = await step.run({ source: source(id) }); step.reset(); announce(result.summary); reload(); }}
         onDeleteImported={async (id) => { await remove.run({ source: source(id), confirm: true }); remove.reset(); announce('Imported data deleted. Your notes were kept'); reload(); }}
         onChangeHistory={async (id, days) => { const item = account(id); await configure.run({ sourceAccount: item.account, kind: item.kind, historyDays: days }); configure.reset(); reload(); }}
-        note={<>CRM reads sent mail, replies and small meetings to find the people you actually correspond with. Bulk, list and no-reply mail is left out before anything else happens, and nothing is ever sent or changed in your accounts. {data.accounts.length ? '' : 'Without an account, add people by hand or import a file.'} {data.scopes ? `${data.scopes} assistant${data.scopes === 1 ? ' is' : 's are'} connected, each seeing only what you chose when it connected. See or disconnect them in Settings.` : 'Assistants you connect choose what they may see when they connect. See them in Settings.'}</>}
+        onChangeOlder={async (id, on) => { const item = account(id); await configure.run({ sourceAccount: item.account, kind: item.kind, olderHistory: on }); configure.reset(); reload(); }}
+        note={<>CRM reads sent mail, replies and small meetings to find the people you actually correspond with. Bulk, list and no-reply mail is left out before anything else happens, and nothing is ever sent or changed in your accounts. Mail older than the history range is read from its headers alone (who, when and the subject), so old message text is never stored, and old mail only adds people you wrote to or answered. {data.accounts.length ? '' : 'Without an account, add people by hand or import a file.'} {data.scopes ? `${data.scopes} assistant${data.scopes === 1 ? ' is' : 's are'} connected, each seeing only what you chose when it connected. See or disconnect them in Settings.` : 'Assistants you connect choose what they may see when they connect. See them in Settings.'}</>}
       />
       <Extraction data={data} reload={reload} />
       <div ref={importRef} className="pe-anchor"><Imports reload={reload} collections={data.collections} /></div>
@@ -87,9 +104,17 @@ export function SourcesView() {
 function Extraction({ data, reload }: { data: Sources; reload(): void }) {
   const [confirm, setConfirm] = useState(false);
   const toggle = useSave<{ status: string }>('set_extraction');
+  const timing = useSave<{ timing: string }>('set_ai_timing');
+  const runNow = useSave<{ waiting: number }>('run_ai_now');
   const { openSources } = useRiApp();
   const announce = useAnnounce();
   const on = data.extraction.status === 'on';
+  const ai = data.extraction.window;
+  const waiting = data.extraction.pending + data.extraction.briefingsPending;
+  const when = data.extraction.timing === 'anytime' ? 'Uses your Claude subscription as work comes in.'
+    : ai?.reason === 'run_now' ? 'Running what was waiting now, then back to overnight.'
+    : ai?.reason === 'overnight' ? 'Running now, overnight.'
+    : 'Runs overnight, from midnight to 6 am, so it doesn\'t use your Claude limits during the day. Anything you ask for, and briefings for meetings before then, run right away.';
   return (
     <section className="pe-stack" aria-labelledby="pe-extract-heading">
       <div className="pe-source-row">
@@ -100,9 +125,18 @@ function Extraction({ data, reload }: { data: Sources; reload(): void }) {
             <StatusLabel tone={on ? 'success' : data.extraction.status === 'unavailable' ? 'warning' : 'neutral'}>{on ? 'On' : data.extraction.status === 'unavailable' ? 'Extraction unavailable' : data.extraction.status === 'paused' ? 'Paused' : 'Off'}</StatusLabel>
             {on && <span className="pe-small pe-muted">{data.extraction.pending} waiting · {data.extraction.failed} held · {data.extraction.briefingsPending} briefing{data.extraction.briefingsPending === 1 ? '' : 's'} queued</span>}
           </div>
+          {on && data.extraction.timing && <p className="pe-small pe-muted">{when}</p>}
           {data.extraction.reason && <p className="pe-small">{data.extraction.reason}</p>}
         </div>
         <ButtonRow>
+          {on && ai?.reason === 'waiting' && waiting > 0 && (
+            <Button busy={runNow.pending} onClick={async () => { await runNow.run({}); runNow.reset(); announce('AI work starts within five minutes, then goes back to overnight'); reload(); }}>Run now</Button>
+          )}
+          {on && data.extraction.timing && (
+            <Select label="When AI runs" value={data.extraction.timing} disabled={timing.pending}
+              options={[{ value: 'overnight', label: 'Overnight' }, { value: 'anytime', label: 'Anytime' }]}
+              onChange={async (value) => { await timing.run({ timing: value }); timing.reset(); announce(value === 'anytime' ? 'AI work runs as it comes in' : 'AI work waits for the night'); reload(); }} />
+          )}
           {on ? <Button busy={toggle.pending} onClick={async () => { await toggle.run({ enabled: false }); toggle.reset(); announce('Extraction paused. Queued work was cancelled. Sync continues'); reload(); }}>Pause extraction</Button>
             : <Button variant="primary" onClick={() => setConfirm(true)}>{data.extraction.status === 'unavailable' ? 'Try again' : 'Enable extraction'}</Button>}
           {data.extraction.status === 'unavailable' && <Button variant="quiet" onClick={() => void openSources()}>Allow AI in Ri</Button>}
