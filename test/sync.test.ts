@@ -3,7 +3,7 @@ import type { Ctx } from '../src/crm/domain/context.js';
 import { call, hub, job, owner, setup, teardown, chat } from './helpers.js';
 import { fakeHost, mail, OWNER, OWNER_WORK, UNREADABLE_JSON, type FakeAccount } from './fakes.js';
 import { plainError } from '../src/lib/data.js';
-import { gmailSyncStep, newMailCheckpoint, UNREADABLE_LIMIT, type MailCheckpoint } from '../src/lib/sources.js';
+import { calendarCheckpointSchema, gmailSyncStep, mailCheckpointSchema, newMailCheckpoint, UNREADABLE_LIMIT, type MailCheckpoint } from '../src/lib/sources.js';
 import { AppError } from '../src/lib/contract.js';
 
 let ctx: Ctx | null = null;
@@ -312,5 +312,19 @@ describe('a message Ri cannot read', () => {
 
   it('a stored error that is not JSON is left as it was', () => {
     expect(plainError('Reconnect this account in Ri to resume updates')).toBe('Reconnect this account in Ri to resume updates');
+  });
+});
+
+describe('what Google hands out is kept whatever its length', () => {
+  // Google promises no length for page and sync tokens, history ids or calendar ids. A cap in the
+  // checkpoint would stop the account the first time a longer one came back.
+  const long = (prefix: string) => prefix + 'x'.repeat(10_000);
+  it('a mail checkpoint keeps long page tokens and history ids', () => {
+    const value: MailCheckpoint = { ...newMailCheckpoint(90), backfill: { pageToken: long('p'), pages: 1, complete: false, completedAt: null, oldestAt: null }, history: { historyId: long('1'), pageToken: long('h'), checkedAt: null }, unreadable: [{ id: long('m'), threadId: long('t'), at: new Date().toISOString(), reason: 'unreadable', tries: 1 }] };
+    expect(mailCheckpointSchema.parse(value)).toEqual(value);
+  });
+  it('a calendar checkpoint keeps long ids and tokens', () => {
+    const value = { version: 1, calendarId: long('c') + '@group.calendar.google.com', pastDays: 365, futureDays: 120, window: { from: '2025-12-09T00:00:00Z', to: '2027-04-08T00:00:00Z' }, phase: 'incremental', pageToken: long('p'), syncToken: long('s'), completedAt: null, lastSuccessAt: null, resets: 0, timeZone: 'America/Argentina/ComodRivadavia' };
+    expect(calendarCheckpointSchema.parse(value)).toEqual(value);
   });
 });

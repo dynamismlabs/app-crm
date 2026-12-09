@@ -319,22 +319,30 @@ function parseMetadata(raw: unknown): MailHeaders {
 
 // ─── Gmail sync ──────────────────────────────────────────────────────────────
 
+/**
+ * At most this many unreadable messages are set aside. A few odd messages are set aside and the
+ * rest keep coming. When this many have failed, something is wrong for every message (Ri changed,
+ * or a bug), and stopping with the reason says so, where setting aside the whole mailbox would hide it.
+ */
+export const UNREADABLE_LIMIT = 200;
+// Google's page and sync tokens, history ids and calendar ids are opaque, with no length
+// promised. A checkpoint keeps whatever Google gave, so the schemas below check their shape only:
+// a length cap here would stop an account the first time Google handed out a longer one.
 export const mailCheckpointSchema = z.object({
   version: z.literal(1),
+  // 320 characters is the longest valid address (RFC 3696).
   emailAddress: z.string().max(320).nullable(),
   windowDays: z.number().int().min(1).max(3650),
   windowStart: z.string(),
-  backfill: z.object({ pageToken: z.string().max(4000).nullable(), pages: z.number().int().min(0), complete: z.boolean(), completedAt: z.string().nullable(), oldestAt: z.string().nullable() }).strict(),
-  history: z.object({ historyId: z.string().max(128).nullable(), pageToken: z.string().max(4000).nullable(), checkedAt: z.string().nullable() }).strict(),
+  backfill: z.object({ pageToken: z.string().nullable(), pages: z.number().int().min(0), complete: z.boolean(), completedAt: z.string().nullable(), oldestAt: z.string().nullable() }).strict(),
+  history: z.object({ historyId: z.string().nullable(), pageToken: z.string().nullable(), checkedAt: z.string().nullable() }).strict(),
   lane: z.enum(["history", "backfill"]),
   rescans: z.number().int().min(0),
   lastSuccessAt: z.string().nullable(),
   /** Messages Ri couldn't read, set aside so the rest keep coming. Tried again with backoff. */
-  unreadable: z.array(z.object({ id: z.string().max(512), threadId: z.string().max(512), at: z.string(), reason: z.string().max(300), tries: z.number().int().min(1) }).strict()).max(200).default([]),
+  unreadable: z.array(z.object({ id: z.string(), threadId: z.string(), at: z.string(), reason: z.string(), tries: z.number().int().min(1) }).strict()).max(UNREADABLE_LIMIT).default([]),
 }).strict();
 export type MailCheckpoint = z.infer<typeof mailCheckpointSchema>;
-/** At most this many unreadable messages are set aside. Past it, something is wrong for every message, so the step fails and says why. */
-export const UNREADABLE_LIMIT = 200;
 /** An unreadable message is tried again after an hour, then two, four and so on, at most a day apart. */
 export function unreadableDue(entry: { at: string; tries: number }, now: Date) {
   return now.getTime() - Date.parse(entry.at) >= Math.min(24, 2 ** (entry.tries - 1)) * 3_600_000;
@@ -405,6 +413,7 @@ export function mailCoverage(checkpoint: MailCheckpoint | null) {
     rescans: checkpoint.rescans,
   };
 }
+// 500 is Gmail's own maximum page size.
 const searchResult = z.object({ messages: z.array(z.object({ id: z.string(), threadId: z.string().optional() })).max(500), nextPageToken: z.string().optional() }).passthrough();
 const historyResult = z.object({
   historyId: z.string(), nextPageToken: z.string().optional(),
@@ -575,17 +584,17 @@ export async function gmailSyncStep(options: MailSyncOptions): Promise<MailStepR
 
 export const calendarCheckpointSchema = z.object({
   version: z.literal(1),
-  calendarId: z.string().min(1).max(1024),
+  calendarId: z.string().min(1),
   pastDays: z.number().int().min(0).max(3650),
   futureDays: z.number().int().min(1).max(3650),
   window: z.object({ from: z.string(), to: z.string() }).strict(),
   phase: z.enum(["full", "incremental"]),
-  pageToken: z.string().max(4000).nullable(),
-  syncToken: z.string().max(4000).nullable(),
+  pageToken: z.string().nullable(),
+  syncToken: z.string().nullable(),
   completedAt: z.string().nullable(),
   lastSuccessAt: z.string().nullable(),
   resets: z.number().int().min(0),
-  timeZone: z.string().max(100).nullable(),
+  timeZone: z.string().nullable(),
 }).strict();
 export type CalendarCheckpoint = z.infer<typeof calendarCheckpointSchema>;
 export const calendarEventSchema = z.object({

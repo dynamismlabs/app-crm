@@ -279,9 +279,19 @@ The service definition: through `ff47742` only `serve --install` wrote the launc
 
 ## Evidence
 
+December 9, 2026, core 0.2.16 (CRM `v0.2.6`):
+- **No length caps on what Google hands out.** The mail and calendar checkpoints capped Google's page and sync tokens (4000), history ids (128), calendar ids (1024) and time zones (100). Google promises no length for these, so a longer one would have stopped the account the way Ri's 256-character attachment id cap did. They are checked for shape only now.
+- **Caps that stay, with their reasons in the code:**
+  - the address (RFC 3696's 320 characters);
+  - Gmail's own page maximum (500);
+  - CRM's own history settings;
+  - `UNREADABLE_LIMIT`: when 200 messages have failed, every message is failing, and stopping says so.
+- The same day, dynamismlabs/ri#147 dropped Ri's caps on Google's ids and tokens in Gmail and Calendar.
+- Tests: `test/sync.test.ts`, "what Google hands out is kept whatever its length". Both fail on v0.2.5. `pnpm typecheck`, `pnpm test` (163) and `pnpm test:host` (5) pass. Not run: Ri itself.
+
 December 9, 2026, core 0.2.16 (CRM `v0.2.5`):
 - **One message Ri can't read no longer stops an account.**
-  - Before: Ri 0.1.5 refused any Gmail message with an attachment id over 256 characters (fixed in dynamismlabs/ri#147). CRM's step failed on it, and the retry read the same message again. After eight tries the job stopped for good. Every mail account stopped on the first batch after finding its mailbox position, so none was read after Dec 6.
+  - Before: Ri 0.1.5 refused any Gmail message with an attachment id over 256 characters (fixed in dynamismlabs/ri#147, which drops the cap). CRM's step failed on it, and the retry read the same message again. After eight tries the job stopped for good. Every mail account stopped on the first batch after finding its mailbox position, so none was read after Dec 6.
   - Now a message that fails with `app_failed` or `invalid_input`, or that CRM can't parse, is set aside in the mail checkpoint (`unreadable`) and the step moves on. Set-aside messages are tried again after 1, 2, 4… hours, at most a day apart, a few per step.
   - Not being allowed, Ri being busy, a timeout or an approval still fail the step, because those hold for every message. Past 200 set-aside messages the step fails too and says why, since something is then wrong for every message.
   - Sources says how many were set aside and the latest reason.
